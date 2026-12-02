@@ -36,9 +36,14 @@ PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than 
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
-BODY = 0.21              # m, LiDAR centre to the robot's front edge (LiDAR 4 cm behind centre + 17 cm Create3 radius)
-RETURN_CLEAR = BODY + 0.10  # way home counts as blocked when something is 10 cm from the bumper
-CONE = math.radians(25)  # LiDAR half-width for "is it open ahead": same when picking and driving, so picks never stall
+HALF_W = 0.17 + 0.05     # m, half the corridor the robot needs to drive through (Create3 radius + 5 cm)
+NEED = 0.35              # m free (from the bumper) for the local steering to call a direction open
+SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
+# Create3 IR proximity sensors: bearing (rad, + = left) of each. They see low things the LiDAR (19 cm up) misses
+# and slow the robot before it touches anything, like a Roomba's light bumper. Value ~0 open, rises steeply close up.
+IR_DIR = {'side_left': 1.14, 'left': 0.66, 'front_left': 0.35, 'front_center_left': 0.05,
+          'front_center_right': -0.24, 'front_right': -0.59, 'right': -1.14}
+IR_SLOW, IR_FULL, IR_WALL = 150, 900, 1500  # start slowing / slowest / mark the spot on the map as an obstacle
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
           'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
@@ -63,7 +68,9 @@ class Bot(Node):
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
-        self.path, self.last_block = [], None  # search: planned waypoints, where it last got blocked
+        self.path, self.goal, self.bans = [], None, {}  # search: waypoints, spot it is going to, failed goals -> until
+        self.crumbs, self.ck, self.cbans = [], 0, {}  # return: crumbs to the dock, the one it heads for, blocked ones
+        self.prog, self.blocked, self.pick_t, self._pts, self.steer_w = None, None, 0.0, (None, None), None
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
@@ -91,7 +98,7 @@ class Bot(Node):
         self.create_timer(0.1, self.search_step)
 
     def sub_ir(self):
-        want = time.monotonic() - self.drive_seen < 3
+        want = self.searching or self.returning or time.monotonic() - self.drive_seen < 3
         if want and self.ir_sub is None:
             self.ir_sub = self.create_subscription(
                 IrIntensityVector, '/ir_intensity',
@@ -134,11 +141,14 @@ class Bot(Node):
         self.docked = m.is_docked
 
     def start_return(self, msg):
-        """Follow the breadcrumbs home (caller holds the lock). False if there is no trail."""
+        """Head home crumb by crumb (caller holds the lock). False if there is no trail."""
         if not self.trail.pts or self.pose is None:
             return False
-        self.drive(0.0, 0.0)  # route planning can take a moment
-        self.route = self.trail.route(self.pose[0], self.pose[1], self.map.clear)
+        s = self.trail.pts[0]  # where it undocked = the dock
+        self.crumbs = [p for p in self.trail.pts if math.dist(p, s) >= explore.Trail.DOCK_GAP]
+        self.ck, self.cbans, self.pick_t = len(self.crumbs) - 1, {}, 0.0
+        self.prog, self.blocked = (time.monotonic(), self.pose[:2]), None
+        self.route = self.crumbs[::-1]
         self.searching, self.returning, self.mode, self.status = False, True, 'home', msg
         return True
 
@@ -418,30 +428,111 @@ class Bot(Node):
             self.start_return('bumped - re-planned the way home')  # map now has the obstacle
         return self.return_step()
 
+    def pick_crumb(self, now):
+        """Point to point along the breadcrumbs: head for the crumb closest to the dock that is within REACH m and has
+        a clear straight line on the map (jumps over loops and detours, re-checked every 0.5 s while driving).
+        None clear: the next crumb after the nearest one (the robot drove that way, so it was passable)."""
+        x, y = self.pose[:2]
+        ok = [k for k in range(min(self.ck, len(self.crumbs) - 1) + 1) if self.cbans.get(k, 0) < now]
+        if not ok:  # all blocked: try them all again
+            self.cbans, ok = {}, list(range(min(self.ck, len(self.crumbs) - 1) + 1))
+        w = self.map.walls()
+        k = next((k for k in ok if math.dist(self.crumbs[k], (x, y)) <= explore.Trail.REACH
+                  and self.map.clear((x, y), self.crumbs[k], 2, w)), None)
+        if k is None:
+            n = min(ok, key=lambda k: math.dist(self.crumbs[k], (x, y)))
+            prev = [i for i in ok if i < n]
+            k = max(prev) if prev and math.dist(self.crumbs[n], (x, y)) < 0.3 else n
+        self.ck = k
+        self.route = self.crumbs[k::-1]
+
     def return_step(self):
         x, y, yaw = self.pose
-        if self.route:
-            tx, ty = self.route[0]
-            d = math.hypot(tx - x, ty - y)
-            if d < (0.15 if len(self.route) == 1 else 0.25):
-                self.route.pop(0)
+        now = time.monotonic()
+        if self.crumbs:
+            if now >= self.pick_t:
+                self.pick_crumb(now)
+                self.pick_t = now + 0.5
+            if math.dist(self.pose[:2], self.prog[1]) > 0.3:
+                self.prog = (now, self.pose[:2])
+            elif now - self.prog[0] > 40:
+                return self.stop_search('no way home found for 40 s - stopped, drive it closer to the dock')
+            r = self.go_to(*self.crumbs[self.ck], RETURN_V, 0.25)
+            n = f'{self.ck + 1} crumbs to go'
+            if r == 'arrived':
+                self.blocked = None
+                if self.ck == 0:
+                    self.crumbs, self.route = [], []
+                else:
+                    self.ck, self.pick_t = self.ck - 1, 0.0
                 return
-        else:  # last crumb reached: turn to the dock (trail start), then dock
-            tx, ty = self.trail.pts[0]
-        e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
-        if abs(e) > (0.3 if self.route else 0.1):
-            self.status = f'returning: turning ({len(self.route)} waypoints left)'
-            return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
-        if not self.route:
-            self.drive(0.0, 0.0)
-            ok = self.act(self.dock_c, Dock.Goal())
-            self.returning = False
-            self.status = 'home - docking...' if ok else 'home, but the dock action is not available'
+            if r == 'blocked':
+                self.blocked = self.blocked or now
+                self.status = f'returning: way ahead blocked, looking for another ({n})'
+                if now - self.blocked > 3.0:  # skip this crumb for 15 s, pick another
+                    self.cbans[self.ck], self.blocked, self.pick_t = now + 15.0, None, 0.0
+                return
+            self.blocked = None
+            self.status = f'returning ({n})' if r == 'moving' else f'returning: turning ({n})'
             return
-        if self.lidar(0.0, math.radians(25)) < RETURN_CLEAR:
-            return self.stop_search('way home is blocked - drive around it and press Return again')
-        self.status = f'returning ({len(self.route)} waypoints left)'
-        self.drive(min(0.2, 0.5 * d + 0.05), clamp(1.5 * e, -0.6, 0.6))
+        # last crumb reached: turn to the dock (trail start), then the Create3 Dock action takes over
+        tx, ty = self.trail.pts[0]
+        e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
+        if abs(e) > 0.1:
+            self.status = 'returning: facing the dock'
+            return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
+        self.drive(0.0, 0.0)
+        ok = self.act(self.dock_c, Dock.Goal())
+        self.returning = False
+        self.status = 'home - docking...' if ok else 'home, but the dock action is not available'
+
+    def points(self):
+        """Latest LiDAR returns in the robot frame (fwd, left), worked out once per scan."""
+        s = self.scan
+        if self._pts[0] is not s:
+            self._pts = (s, explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X, 3.0))
+        return self._pts[1]
+
+    def ir_view(self):
+        """IR proximity -> (speed factor 0.25..1, turn push rad/s away from the closer side). Very close readings mark
+        the spot on the map, so the planner avoids low things the LiDAR can't see."""
+        slow, push = 1.0, 0.0
+        for k, v in self.ir.items():
+            a = IR_DIR.get(k)
+            if a is None or v < IR_SLOW:
+                continue
+            f = min(1.0, (v - IR_SLOW) / (IR_FULL - IR_SLOW))
+            if abs(a) < 0.7:  # sensors that look where it is going slow it down
+                slow = min(slow, 1.0 - 0.75 * f)
+            push -= math.copysign(0.4 * f * math.cos(a), a)
+            if v >= IR_WALL and self.pose:
+                self.map.mark_ahead((self.pose[0], self.pose[1], self.pose[2] + a), 0.25)
+        return slow, clamp(push, -0.5, 0.5)
+
+    def go_to(self, tx, ty, vmax, reach=0.2):
+        """Drive toward (tx, ty) in odom: steer around what the live LiDAR sees (explore.steer), slow down near things
+        (LiDAR + IR), curve while driving and only turn on the spot for big turns.
+        'arrived' / 'moving' / 'turning' / 'blocked' (nothing open within 120 deg of the target direction)."""
+        x, y, yaw = self.pose
+        d = math.hypot(tx - x, ty - y)
+        if d < reach:
+            return 'arrived'
+        want = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
+        fwd, left = self.points()
+        prev = explore.angle_diff(self.steer_w, yaw) if self.steer_w is not None else None
+        b = explore.steer(fwd, left, want, min(NEED, max(0.1, d - 0.17)), HALF_W, prev)
+        self.steer_w = None if b is None else yaw + b  # remembered in odom, so it holds while the robot turns
+        if b is None:
+            self.drive(0.0, 0.0)
+            return 'blocked'
+        if abs(b) > 0.8:  # big turn: on the spot (round robot)
+            self.drive(0.0, math.copysign(clamp(1.2 * abs(b), 0.3, 0.6), b))
+            return 'turning'
+        slow, push = self.ir_view()
+        room = explore.free_ahead(fwd, left, 0.0, HALF_W)  # straight ahead, where it is moving now
+        v = vmax * math.cos(b) ** 2 * slow * clamp((room - 0.05) / 0.5, 0.0, 1.0) * clamp(d / 0.4, 0.4, 1.0)
+        self.drive(v if room > 0.08 else 0.0, clamp(1.5 * b + push, -0.7, 0.7))
+        return 'moving'
 
     def _search_step(self):
         """Target in view: drive to it. Otherwise coverage search (explore_step). Bumps/cliffs: back off, re-plan."""
@@ -486,34 +577,46 @@ class Bot(Node):
             self.mode = 'plan'
         if self.mode == 'plan':
             self.drive(0.0, 0.0)
-            path, gain = self.map.plan(self.pose)
+            self.bans = {g: t for g, t in self.bans.items() if t > now}
+            path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))
             if path is None:
                 msg = 'searched everywhere it can reach - not found'
                 return self.start_return(msg + ', returning to dock') or self.stop_search(msg)
-            self.path, self.mode, self.wp_until = path, 'go', now + 25.0
+            self.path, self.goal, self.mode, self.replan_t = path, goal, 'go', now + 2.0
+            self.prog, self.blocked = (now, (x, y)), None
             self.status = f'searching: going to look at {gain:.1f} m\u00b2 not checked yet'
-        # go: follow the waypoints (straight legs between corners of the planned path)
-        if not self.path:  # arrived: look around (the spot was picked for what it can see, so always look)
-            self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
-            return self.drive(0.0, 0.0)
-        tx, ty = self.path[0]
-        if math.hypot(tx - x, ty - y) < 0.2:
-            self.path.pop(0)
-            self.wp_until = now + 25.0
             return
-        if now > self.wp_until or self.lidar(0.0, CONE) < 0.45:
-            # blocked or stuck: the LiDAR map has the obstacle now, so a new plan goes around it. Blocked twice at the
-            # same spot (e.g. something low the LiDAR misses) -> mark it like a bump so the planner avoids it
-            if self.last_block and math.dist(self.last_block, (x, y)) < 0.2:
-                self.map.mark_ahead(self.pose)
-            self.last_block, self.mode = (x, y), 'plan'
+        # go: drive the planned path. The path is re-planned on the latest map every 2 s while driving (so new
+        # obstacles / people who left change it), and given up when the camera has already checked that spot on the
+        # way, when it gets nowhere for 10 s or when blocked for 3 s (banned for 60 s, so it isn't picked again).
+        if now > self.replan_t:
+            self.replan_t = now + 2.0
+            p = self.map.route_to(self.pose, self.goal) if self.map.gain_at(self.goal) >= explore.DONE_GAIN else None
+            if p is None:
+                self.mode = 'plan'
+                return self.drive(0.0, 0.0)
+            self.path = p
+        if math.dist((x, y), self.prog[1]) > 0.3:
+            self.prog = (now, (x, y))
+        elif now - self.prog[0] > 10.0:
+            self.bans[self.goal], self.mode = now + 60.0, 'plan'
             return self.drive(0.0, 0.0)
-        e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
-        if abs(e) > 0.35:
-            self.status = 'searching: turning'
-            return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
-        self.status = f'searching: driving ({len(self.path)} waypoints left)'
-        self.drive(0.15, clamp(1.5 * e, -0.5, 0.5))
+        while len(self.path) > 1 and math.hypot(self.path[0][0] - x, self.path[0][1] - y) < 0.3:
+            self.path.pop(0)
+        r = self.go_to(*self.path[0], SEARCH_V, 0.25)
+        if r == 'arrived':
+            self.path.pop(0)
+            if not self.path:  # there: look around (the spot was picked for what it can see)
+                self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
+                return self.drive(0.0, 0.0)
+        elif r == 'blocked':
+            self.blocked = self.blocked or now
+            self.status = 'searching: way blocked, waiting a moment'
+            if now - self.blocked > 3.0:
+                self.bans[self.goal], self.mode = now + 60.0, 'plan'
+        else:
+            self.blocked = None
+            self.status = f'searching: driving ({len(self.path)} waypoints left)'
 
     def drive(self, x, z, free_reverse=False):
         """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has
@@ -647,7 +750,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'undock first')
             with bot.lock:
                 bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
-                bot.path, bot.last_block = [], None
+                bot.path, bot.goal, bot.bans = [], None, {}
                 bot.map.seen[:] = False  # new search: nothing checked yet
                 bot.searching, bot.status = True, 'searching...'
             return self.reply(200, bot.status)

@@ -10,7 +10,8 @@ HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes
                       # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
 FREE_INF = 3.0        # m, a beam with no return counts as open this far
 FREE_MAX = 5.0        # m: free space (and fading) only traced this far, in 10 cm steps - keeps a scan update cheap
-SEE_RANGE = 1.5       # m the camera counts as checked: a 7 cm ball is still ~0.2 % of the picture (min size) at 1.8 m
+SEE_RANGE = 1.0       # m the camera counts as checked: small things are only reliably detected this close
+MAX_GO = 3.0          # m of driving: next look-around spot is picked within this, further only if nothing is left near
 INFLATE = 2           # cells: the robot centre keeps 20 cm from walls (Create3 radius 17 cm)
 DONE_GAIN = 0.3       # m2: when no reachable spot shows more unchecked floor than this, the search is over
 
@@ -98,16 +99,13 @@ class Map:
         """Cell (row, col) -> odom (x, y) of its centre."""
         return self.origin[0] + (c[1] - SIZE / 2 + 0.5) * RES, self.origin[1] + (c[0] - SIZE / 2 + 0.5) * RES
 
-    def plan(self, pose, cost=1.0, min_d=0.5, n_cand=25):
-        """Next place to look from: the reachable spot where a 360 look-around would check the most new floor,
-        minus `cost` per metre of driving there. Returns (waypoints [(x, y)], gain m2); waypoints None = nothing left
-        worth looking at (or nothing reachable). Paths stay INFLATE cells from walls; unknown cells are not driven.
-        A quick square count of unchecked floor picks n_cand spread-out candidates; each is then scored with the same
-        wall-stopped rays the camera uses (see()), so it never picks a spot that would only 'see' through a wall.
-        shortcut: the best spot may be outside the n_cand candidates late in a search; raise n_cand if it stops early."""
+    def _reach(self, pose, goal=None):
+        """Breadth-first search from the robot over driveable cells (INFLATE from walls, never unknown):
+        (driving distance in cells, parent, walls); grids are None if the robot is off the map.
+        goal (cell): stop as soon as it is reached (re-routing to a known goal)."""
         start = self.cell(pose[0], pose[1])
         if start is None:
-            return None, 0.0
+            return None, None, None
         walls = self.walls()
         blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
         si, sj = start
@@ -116,51 +114,92 @@ class Map:
         ok = (self.free | self.visited) & ~blocked
         ok[start] = True
         ok[0, :] = ok[-1, :] = ok[:, 0] = ok[:, -1] = False  # grid edge: flat neighbours below can't wrap rows
-        # breadth-first search from the robot: driving distance (cells) to every reachable cell.
-        # Plain lists on flat indices: ~10x faster than numpy element access (this runs while holding the lock)
+        # plain lists on flat indices: ~10x faster than numpy element access (this runs while holding the lock)
         okf, distf, par = ok.ravel().tolist(), [-1] * (SIZE * SIZE), [-1] * (SIZE * SIZE)
-        s0 = si * SIZE + sj
+        s0, g = si * SIZE + sj, (goal[0] * SIZE + goal[1] if goal else -1)
         distf[s0], q = 0, deque([s0])
         while q:
             c = q.popleft()
+            if c == g:
+                break
             d = distf[c] + 1
             for n in (c + 1, c - 1, c + SIZE, c - SIZE):
                 if okf[n] and distf[n] < 0:
                     distf[n], par[n] = d, c
                     q.append(n)
-        dist = np.array(distf, np.int32).reshape(SIZE, SIZE)
-        parent = np.array(par, np.int32).reshape(SIZE, SIZE)
-        k = 2 * int(SEE_RANGE / RES) + 1
-        unchecked = (self.free & ~self.seen & ~walls).astype(np.float32)
-        gain = cv2.boxFilter(unchecked, -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT) * RES * RES
-        rough = np.where(dist >= min_d / RES, gain - cost * dist * RES, -np.inf)
-        cands = []
-        for f in np.argsort(-rough, axis=None)[:4000]:
-            c = divmod(int(f), SIZE)
-            if not np.isfinite(rough[c]) or len(cands) == n_cand:
-                break
-            if all(abs(c[0] - d[0]) + abs(c[1] - d[1]) >= 5 for d in cands):  # spread out: 50 cm apart
-                cands.append(c)
-        rays = np.linspace(0, 2 * math.pi, 90, endpoint=False)
-        best, g = (-math.inf, 0.0), None
-        for c in cands:
-            v = unchecked[self._view(*self.xy(c), rays, SEE_RANGE, walls)]
-            real = float(np.count_nonzero(v)) * RES * RES  # unchecked floor a look-around there would really see
-            if real - cost * dist[c] * RES > best[0]:
-                best, g = (real - cost * dist[c] * RES, real), c
-        if g is None or best[1] < DONE_GAIN:
-            return None, best[1]
+        return np.array(distf, np.int32).reshape(SIZE, SIZE), np.array(par, np.int32).reshape(SIZE, SIZE), walls
+
+    def _corners(self, pose, parent, g, walls):
+        """Waypoints from the robot to cell g along the BFS parents, cut down to the corners (straight legs that stay
+        clear of walls)."""
         cells = [g]
         while parent[cells[-1]] >= 0:
             cells.append(divmod(int(parent[cells[-1]]), SIZE))
-        pts = [self.xy(c) for c in cells[::-1][1:]]
-        # keep only the corners: extend each straight leg while the line stays clear of walls
+        pts = [self.xy(c) for c in cells[::-1][1:]] or [self.xy(g)]
         out, cur = [], (pose[0], pose[1])
         for m in range(1, len(pts)):
             if not self.clear(cur, pts[m], INFLATE, walls):
                 out.append(pts[m - 1])
                 cur = pts[m - 1]
-        return out + [pts[-1]], best[1]
+        return out + [pts[-1]]
+
+    def route_to(self, pose, goal):
+        """Fresh waypoints to goal (x, y) on the current map, or None if it can't be reached any more.
+        Used while driving: walls that appeared (or people who left) change the way."""
+        g = self.cell(*goal)
+        if g is None:
+            return None
+        dist, parent, walls = self._reach(pose, g)
+        if dist is None or dist[g] < 0:
+            return None
+        return self._corners(pose, parent, g, walls)
+
+    def gain_at(self, xy, walls=None):
+        """m2 of floor the camera hasn't checked that a look-around at xy would see."""
+        w = self.walls() if walls is None else walls
+        unchecked = self.free & ~self.seen & ~w
+        rays = np.linspace(0, 2 * math.pi, 90, endpoint=False)
+        return float(np.count_nonzero(unchecked[self._view(*xy, rays, SEE_RANGE, w)])) * RES * RES
+
+    def plan(self, pose, cost=1.0, min_d=0.5, n_cand=25, banned=()):
+        """Next place to look from: the reachable spot where a 360 look-around would check the most new floor,
+        minus `cost` per metre of driving there; within MAX_GO m of driving if anything worth it is there.
+        Returns (waypoints [(x, y)], gain m2, goal (x, y)); waypoints None = nothing left worth looking at (or
+        nothing reachable). banned: goals that failed recently, nothing within 0.5 m of them is picked.
+        A quick square count of unchecked floor picks n_cand spread-out candidates; each is then scored with the same
+        wall-stopped rays the camera uses (see()), so it never picks a spot that would only 'see' through a wall.
+        shortcut: the best spot may be outside the n_cand candidates late in a search; raise n_cand if it stops early."""
+        dist, parent, walls = self._reach(pose)
+        if dist is None:
+            return None, 0.0, None
+        k = 2 * int(SEE_RANGE / RES) + 1
+        unchecked = (self.free & ~self.seen & ~walls).astype(np.float32)
+        gain = cv2.boxFilter(unchecked, -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT) * RES * RES
+        ok = dist >= min_d / RES
+        for bx, by in banned:
+            b = self.cell(bx, by)
+            if b:
+                ok[max(0, b[0] - 5):b[0] + 6, max(0, b[1] - 5):b[1] + 6] = False
+        rays = np.linspace(0, 2 * math.pi, 90, endpoint=False)
+        best, g = (-math.inf, 0.0), None
+        for limit in (MAX_GO / RES, math.inf):  # near first; far only when nothing near is worth a look
+            rough = np.where(ok & (dist <= limit), gain - cost * dist * RES, -np.inf)
+            cands = []
+            for f in np.argsort(-rough, axis=None)[:4000]:
+                c = divmod(int(f), SIZE)
+                if not np.isfinite(rough[c]) or len(cands) == n_cand:
+                    break
+                if all(abs(c[0] - d[0]) + abs(c[1] - d[1]) >= 5 for d in cands):  # spread out: 50 cm apart
+                    cands.append(c)
+            for c in cands:
+                real = float(np.count_nonzero(unchecked[self._view(*self.xy(c), rays, SEE_RANGE, walls)])) * RES * RES
+                if real >= DONE_GAIN and real - cost * dist[c] * RES > best[0]:
+                    best, g = (real - cost * dist[c] * RES, real), c
+            if g is not None:
+                break
+        if g is None:
+            return None, 0.0, None
+        return self._corners(pose, parent, g, walls), best[1], self.xy(g)
 
     def colours(self):
         """Grid as BGR: dark = unknown, grey = floor (LiDAR), green = checked by the camera, blue = driven, white = wall."""
@@ -240,6 +279,31 @@ def scan_points(ranges, angle_min, inc, lidar_yaw, lidar_x, max_r=8.0):
     a = angle_min + inc * np.arange(len(r)) + lidar_yaw
     ok = np.isfinite(r) & (r > 0.15) & (r < max_r)
     return r[ok] * np.cos(a[ok]) + lidar_x, r[ok] * np.sin(a[ok])
+
+
+def free_ahead(fwd, left, bearing, half_w):
+    """Free distance from the robot's front edge along `bearing` (rad, robot frame) in a corridor 2*half_w wide,
+    from LiDAR points (scan_points). inf if nothing is in the way."""
+    c, s = math.cos(bearing), math.sin(bearing)
+    f, l = fwd * c + left * s, left * c - fwd * s
+    m = (f > 0) & (np.abs(l) < half_w)
+    return float(f[m].min()) - 0.17 if m.any() else math.inf  # 0.17 m: Create3 radius
+
+
+def steer(fwd, left, want, need, half_w, prefer=None, step=math.radians(10), max_off=math.radians(120)):
+    """Local obstacle avoidance on the live LiDAR: an open direction (at least `need` m free in a robot-wide corridor)
+    close to `want` (rad, robot frame). prefer = last tick's choice (robot frame): directions near it cost less, so it
+    commits to one side of an obstacle instead of flipping left/right every tick when both look the same.
+    None if nothing within max_off of want is open.
+    The planned path knows the map; this handles what the map doesn't have yet (people, chair legs, a door that
+    closed) and smooths the corners, without stopping to re-plan."""
+    offs = [k * step for k in range(-int(max_off / step), int(max_off / step) + 1)]
+    cost = lambda o: abs(o) + (0.5 * abs(angle_diff(want + o, prefer)) if prefer is not None else 0.0)
+    for o in sorted(offs, key=cost):
+        b = angle_diff(want + o, 0.0)
+        if free_ahead(fwd, left, b, half_w) >= need:
+            return b
+    return None
 
 
 def narrow_gaps(ranges, angle_min, inc, lidar_yaw, lidar_x, width, max_r=2.0, deeper=0.3, min_w=0.2):

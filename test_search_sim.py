@@ -2,72 +2,109 @@
 import math, types
 import numpy as np
 import server, explore
+server.time = types.SimpleNamespace(monotonic=None)  # replaced below by sim time
 
 W = 2.0  # room is -2..2 m in x and y
 N, AMIN, INC = 720, -math.pi, 2 * math.pi / 720
+R = 0.17  # Create3 radius: touching anything closer = a bump = test fails
+# room walls + a box (chair / bin) + a half wall: static things the old search got stuck on
+SEGS = [((-W, -W), (W, -W)), ((W, -W), (W, W)), ((W, W), (-W, W)), ((-W, W), (-W, -W)),
+        ((0.6, -0.9), (1.1, -0.9)), ((1.1, -0.9), (1.1, -0.4)), ((1.1, -0.4), (0.6, -0.4)), ((0.6, -0.4), (0.6, -0.9)),
+        ((-2.0, 0.9), (-0.7, 0.9))]
 
 
-def wall_dist(x, y, a):
-    """Distance from (x, y) along angle a to the room walls."""
-    c, s = math.cos(a), math.sin(a)
-    return min([(W - x) / c if c > 1e-9 else math.inf, (-W - x) / c if c < -1e-9 else math.inf,
-                (W - y) / s if s > 1e-9 else math.inf, (-W - y) / s if s < -1e-9 else math.inf])
+def cast(x, y, angles, segs):
+    """Range along each angle to the nearest segment (numpy, all rays x all segments at once)."""
+    a = np.asarray(segs, float)
+    p, q = a[:, 0], a[:, 1]
+    dx, dy = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    ex, ey = (q - p)[:, 0][None], (q - p)[:, 1][None]
+    den = dx * ey - dy * ex
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = ((p[:, 0][None] - x) * ey - (p[:, 1][None] - y) * ex) / den
+        u = ((p[:, 0][None] - x) * dy - (p[:, 1][None] - y) * dx) / den
+    t = np.where((np.abs(den) > 1e-12) & (t > 0) & (u >= 0) & (u <= 1), t, np.inf)
+    return t.min(axis=1)
 
 
+def clearance(x, y, segs):
+    """Distance from the robot centre to the nearest segment."""
+    best = math.inf
+    for (ax, ay), (bx, by) in segs:
+        ex, ey = bx - ax, by - ay
+        t = clamp01(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey))
+        best = min(best, math.hypot(ax + t * ex - x, ay + t * ey - y))
+    return best
+
+
+clamp01 = lambda v: max(0.0, min(1.0, v))
 bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
-                            searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)), spots=[],
-                            path=[], last_block=None, route=[])
+                            searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
+                            spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None)
+for name in ('explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view'):
+    setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
 bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
-bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'status', msg), bot.drive(0, 0))
-bot.start_return = lambda msg: server.Bot.start_return(bot, msg)
-bot.lidar = lambda b, half: min(wall_dist(bot.pose[0], bot.pose[1], bot.pose[2] + b + d) for d in np.linspace(-half, half, 7))
-step = lambda now: server.Bot.explore_step(bot, now)
+bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'returning', False), setattr(bot, 'status', msg), bot.drive(0, 0))
+clock = [0.0]
+server.time.monotonic = lambda: clock[0]  # sim time drives the bot's timers
+plans, real_plan = [0], bot.map.plan
+bot.map.plan = lambda *a, **k: (plans.__setitem__(0, plans[0] + 1), real_plan(*a, **k))[1]
 
-closest, dt = math.inf, 0.1
-for k in range(6000):  # up to 600 s: the search should finish by itself well before
+
+def tick(segs, dt=0.1):
+    """One control step: scan, map, crumbs, camera view, then move the robot by the command it sent."""
     x, y, th = bot.pose
-    ranges = [wall_dist(x, y, AMIN + i * INC + server.LIDAR_YAW + th) for i in range(N)]
-    bot.map.update(bot.pose, ranges, AMIN, INC, server.LIDAR_YAW)
+    ranges = cast(x, y, AMIN + np.arange(N) * INC + server.LIDAR_YAW + th, segs)
+    bot.scan = types.SimpleNamespace(ranges=ranges.tolist(), angle_min=AMIN, angle_increment=INC)
+    bot.map.update(bot.pose, bot.scan.ranges, AMIN, INC, server.LIDAR_YAW)
     bot.trail.add(x, y, bot.map.clear)
     bot.map.see(bot.pose, server.HFOV)
-    step(k * dt)
+    v, w = bot.cmd
+    bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
+    clock[0] += dt
+    c = clearance(bot.pose[0], bot.pose[1], segs)
+    assert c > R, f'bumped into something at {bot.pose[:2]} ({c:.2f} m), status: {bot.status}'
+    return c
+
+
+closest = math.inf
+for k in range(9000):  # up to 900 s: the search should finish by itself well before
+    bot.explore_step(clock[0])
     if bot.returning:
         break
     assert bot.searching, bot.status
-    v, w = bot.cmd
-    if v > 0:
-        assert bot.lidar(0.0, math.radians(25)) >= 0.45 - 0.15 * dt, 'drove at a close wall'
-    bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
-    closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
+    closest = min(closest, tick(SEGS))
 spots = bot.spots
-print(f'look-arounds: {len(spots)} at {[(round(a, 1), round(b, 1)) for a, b in spots]}')
+print(f'look-arounds: {len(spots)} at {[(round(a, 1), round(b, 1)) for a, b in spots]}, {plans[0]} plans')
 checked = (bot.map.seen & bot.map.free).sum() / max(1, bot.map.free.sum())
-print(f'search finished after {k * dt:.0f} s: "{bot.status}", camera checked {checked:.0%} of the floor')
+print(f'search finished after {clock[0]:.0f} s: "{bot.status}", camera checked {checked:.0%} of the floor')
 assert bot.returning and 'searched everywhere' in bot.status, bot.status
 assert checked > 0.85, checked
-# --- return home along the breadcrumbs, then hand over to the Dock action
+assert plans[0] < 6 * len(spots) + 10, 'planning in a loop'  # the old bug: hundreds of plans, robot standing still
+# --- return home crumb by crumb; a person steps onto the way after 3 s and stays there
 docked = []
 bot.dock_c, bot.act = 'dock', lambda c, g: docked.append(c) or True
-assert bot.route, 'empty route'
-far = math.hypot(bot.pose[0], bot.pose[1])
-for k in range(2000):
-    x, y, th = bot.pose
-    server.Bot.return_step(bot)
+far, t0, person = math.hypot(bot.pose[0], bot.pose[1]), clock[0], None
+for k in range(4000):
+    if person is None and clock[0] - t0 > 3.0 and bot.crumbs:
+        # 0.4 m wide, 0.5 m ahead of the robot across its way to the crumb it heads for
+        x, y, _ = bot.pose
+        tx, ty = bot.crumbs[bot.ck]
+        a = math.atan2(ty - y, tx - x)
+        cx, cy, nx, ny = x + 0.5 * math.cos(a), y + 0.5 * math.sin(a), -math.sin(a) * 0.2, math.cos(a) * 0.2
+        if clearance(cx, cy, SEGS) > 0.45:
+            person = [((cx - nx, cy - ny), (cx + nx, cy + ny))]
+            print(f'person steps in at ({cx:.1f}, {cy:.1f})')
+    bot.return_step()
     if docked:
         break
     assert bot.returning, bot.status
-    v, w = bot.cmd
-    if v > 0:
-        assert bot.lidar(0.0, math.radians(25)) >= server.RETURN_CLEAR - 0.2 * dt, 'drove at a close wall'
-    bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
-    closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
+    closest = min(closest, tick(SEGS + (person or [])))
 home = math.hypot(bot.pose[0], bot.pose[1])
 facing = abs(explore.angle_diff(math.atan2(-bot.pose[1], -bot.pose[0]), bot.pose[2]))
-print(f'return: started {far:.2f} m from the dock, docked after {k * dt:.0f} s at {home:.2f} m, facing error {facing:.2f} rad')
+print(f'return: started {far:.2f} m from the dock, docked after {clock[0] - t0:.0f} s at {home:.2f} m, facing error {facing:.2f} rad')
 assert docked and explore.Trail.DOCK_GAP - 0.2 < home < 1.0 and facing < 0.15
-visited = bot.map.visited.sum() * explore.RES ** 2
-print(f'closest to a wall: {closest:.2f} m, visited area: {visited:.1f} m2 of 16, last: {bot.status}')
-assert closest > 0.2, closest
+print(f'closest to anything: {closest:.2f} m (body radius {R}), last: {bot.status}')
 # drive view: a gap 1 m straight ahead is drawn as a red line in the middle columns of the camera picture
 fake = types.SimpleNamespace(gaps=lambda: [((1.0, 0.15), (1.0, -0.15))])
 img = server.Bot.render_drive(fake, np.zeros((250, 250, 3), np.uint8))
@@ -97,3 +134,15 @@ lb.seen = 106.0
 assert server.Bot.link_lost(lb, 106.5) is False and lb.searching  # page back: carries on
 assert server.Bot.link_lost(lb, 170.0) is True and not lb.searching
 print('link loss ok')
+# IR: something close front-left -> slower and pushed to the right; very close -> marked on the map
+ib = types.SimpleNamespace(ir={'front_center_left': 900, 'right': 0}, pose=(0.0, 0.0, 0.0), map=explore.Map())
+ib.map.cell(0.0, 0.0)
+slow, push = server.Bot.ir_view(ib)
+assert slow < 0.3 and push < -0.2, (slow, push)
+assert not ib.map.bumps.any()
+ib.ir = {'front_center_left': 2000}
+server.Bot.ir_view(ib)
+assert ib.map.bumps[ib.map.cell(0.25, 0.0)], 'very close IR reading should mark the map'
+ib.ir = {'side_left': 400}
+assert server.Bot.ir_view(ib)[0] == 1.0  # a side sensor (wall alongside) doesn't slow it down
+print('ir ok')

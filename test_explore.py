@@ -39,10 +39,9 @@ def room():
     return m
 m = room()
 m.seen[:, :m.cell(1.9, 0)[1]] = True
-path, gain = m.plan((0.5, -1.0, 0.0))
-assert path and gain > 2.0, (path, gain)
-assert path[-1][0] > 2.1, path  # goal on the unchecked side
-assert any(p[1] > 0.9 and abs(p[0] - 2) < 0.6 for p in path), path  # through the door
+path, gain, goal = m.plan((0.5, -1.0, 0.0))
+assert path and gain > 1.0 and path[-1] == goal, (path, gain)
+assert goal[0] > 1.4 and goal[1] > 0.5, goal  # at (or through) the door: looks into the unchecked side
 pts = [(0.5, -1.0)] + path
 assert all(m.clear(a, b, 1) for a, b in zip(pts, pts[1:])), 'path cuts through the wall'
 # look around from 3 spots on the right: everything reachable is checked -> plan says done
@@ -50,6 +49,20 @@ for a in np.arange(0, 2 * math.pi, 0.2):
     for spot in ((3.0, 0.0), (3.0, -1.5), (3.0, 1.5)):
         m.see((*spot, a), math.radians(42), rng=3.0)
 assert m.plan((0.5, -1.0, 0.0))[0] is None, 'should be done'
+# re-routing to a known goal, banned goals, local steering around a box
+m = room()
+m.seen[:, :m.cell(1.9, 0)[1]] = True
+r = m.route_to((0.5, -1.0, 0.0), (3.0, -1.0))
+assert r and r[-1][0] > 2.9 and any(p[1] > 0.9 for p in r), r  # through the door
+assert m.route_to((0.5, -1.0, 0.0), (9.0, 0.0)) is None  # off the known floor
+g1 = m.plan((0.5, -1.0, 0.0))[2]
+g2 = m.plan((0.5, -1.0, 0.0), banned=[g1])[2]
+assert g2 and math.dist(g1, g2) >= 0.5, (g1, g2)
+fwd, left = np.array([0.8, 0.8, 0.8]), np.array([-0.1, 0.0, 0.1])  # box 0.8 m straight ahead
+assert explore.free_ahead(fwd, left, 0.0, 0.21) < 0.7 and explore.free_ahead(fwd, left, 0.6, 0.21) == math.inf
+b = explore.steer(fwd, left, 0.0, 0.7, 0.21)
+assert b is not None and 0.1 < abs(b) < 0.6, b  # swerves a bit, not a big detour
+assert explore.steer(np.array([0.3] * 41), np.linspace(-2, 2, 41), 0.0, 0.35, 0.21, max_off=0.5) is None  # wall
 # the wall stops the camera: looking left from the right half, the far side of the wall stays unchecked
 m = room()
 m.see((3.0, -1.0, math.pi), math.radians(42), rng=3.0)

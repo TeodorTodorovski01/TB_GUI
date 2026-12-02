@@ -57,27 +57,42 @@ Name a calibration and *Save* it: it goes into the Colour or Neural-net table (`
 
 ## Search (coverage)
 
-1. Every frame marks the floor the camera covers (42 deg, out to 1.5 m, stopping at walls) as *checked* (green on
+1. Every frame marks the floor the camera covers (42 deg, out to **1.0 m**, stopping at walls) as *checked* (green on
    the map); the LiDAR marks floor that exists (grey).
 2. At a spot: one 360 deg look-around.
-3. Plan: a grid search from the robot (keeping 20 cm from walls, never through unknown cells) gives the driving
-   distance to every reachable spot. ~25 spread-out candidates with the most unchecked floor around them are
-   scored by what a look-around there would really see (same wall-stopped rays as step 1), minus 1 m2 per metre of
-   driving. Best one wins; the path is cut down to its corners (green line on the map).
-4. Drive there (turn in place, then drive with heading correction). Blocked by the LiDAR or stuck: re-plan
-   (the obstacle is on the map now); blocked twice at the same spot: it's marked like a bump.
+3. Plan (~70 ms): a grid search from the robot (20 cm from walls, never through unknown cells) gives the driving
+   distance to every reachable spot. Spread-out candidates with the most unchecked floor are scored by what a
+   look-around there would really see (wall-stopped rays), minus 1 m2 per metre of driving. Only spots within
+   **3 m of driving**, unless nothing near is worth it. The path is cut down to its corners (green line).
+4. Drive there (see Movement). While driving, every 2 s: the path is re-planned on the latest map, and the goal is
+   dropped if the camera already checked it on the way. Goal unreachable, blocked 3 s or no progress for 10 s:
+   banned for 60 s and a new one is planned - it never re-plans in a loop.
 5. Nothing reachable left with more than 0.3 m2 unchecked: "searched everywhere - not found", return to the dock.
 
-Sim (4 x 4 m room): done in ~2 min, 5 look-arounds, 92 % of the floor checked, then docks. One plan on a 100 m2
-room: ~70 ms on the Pi.
+Sim (4 x 4 m room with a box and a half wall): 8 look-arounds, 9 plans, 94 % checked in ~3 min, no bumps.
+The old version re-planned 311 times in 3 min without moving when it faced a wall after a look-around.
+
+## Movement (search and return)
+
+`go_to()` drives to the next waypoint like a simple local planner:
+- **Live LiDAR steering**: picks the open direction (35 cm free in a corridor 44 cm wide) closest to the waypoint,
+  up to 120 deg off. Handles what the map doesn't have yet (people, a chair moved) without stopping. Remembers its
+  choice, so it commits to one side of an obstacle instead of dithering left/right.
+- Curves while driving; turns on the spot only for turns over ~45 deg. Slows down as space ahead shrinks.
+- **IR sensors** (7 at the front, like a Roomba light bumper): front ones slow it down near things, all of them push
+  the steering away from the closer side; a very close reading (low things under the LiDAR) is marked on the map.
+- Nothing open: "blocked" -> the caller waits 3 s, then picks another goal / crumb.
 
 ## Return to dock (breadcrumbs)
 
 While off the dock the robot drops a crumb every 0.3 m (trail resets at each undock, cleared on dock). Coming back
 near an older crumb cuts the loop (at crumb 30, back next to 12: trail becomes 0..12), unless the map shows a wall
 between them. *Return to dock*, or
-battery < 15% during a search, drives back: from each point it jumps to the crumb closest to the dock that has a
-clear straight line on the map, stops ~0.6 m from the dock facing it, then runs the Create3 Dock action.
+battery < 15% during a search, drives back **point to point**: every 0.5 s while driving it re-picks the crumb
+closest to the dock that is within 4 m and has a clear straight line on the map (jumps over loops and detours);
+none clear -> the next crumb after the nearest one (it drove that way, so it was passable). Blocked 3 s: that crumb
+is skipped for 15 s and another picked. No progress for 40 s: stops. Stops ~0.6 m from the dock facing it, then
+runs the Create3 Dock action. Sim: a person steps onto the way home -> it goes around and docks.
 
 ## Efficiency and bad Wi-Fi
 
