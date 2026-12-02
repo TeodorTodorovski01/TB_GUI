@@ -171,3 +171,32 @@ bb.amps = -0.5
 w, eta = server.Bot.battery_eta(bb)
 assert w < 0 and eta == 40, (w, eta)  # 0.334 Ah at 0.5 A
 print('battery eta ok')
+# standby: docked + idle 120 s -> LiDAR off, camera unsubscribed; page action wakes; off the dock always awake
+calls = []
+cl = lambda name: types.SimpleNamespace(service_is_ready=lambda: True, srv_name=name, call_async=lambda r: calls.append(name))
+server.cpu_governor = lambda g: calls.append(g)
+pb = types.SimpleNamespace(docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
+                           frame='f', scan='s', status='', lidar_c={False: cl('stop'), True: cl('start')},
+                           create_subscription=lambda *a: 'sub', destroy_subscription=lambda s: calls.append('unsub'),
+                           get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None), on_image=None)
+for name in ('power_step', 'wake', 'set_power'):
+    setattr(pb, name, types.MethodType(getattr(server.Bot, name), pb))
+server.time.monotonic = lambda: clock[0]  # the battery test above swapped the clock
+clock[0] = 100.0
+pb.active_t = 70.0  # page used 30 s ago
+pb.power_step(); assert not pb.standby
+clock[0] = 131.0
+pb.power_step(); assert pb.standby and calls == ['stop', 'unsub', 'unsub', 'powersave'] and pb.img_sub is pb.odom_sub is None and pb.frame is None
+pb.power_step(); assert len(calls) == 4  # once
+pb.wake(); assert not pb.standby and calls[-2:] == ['start', 'ondemand'] and pb.img_sub == pb.odom_sub == 'sub'
+clock[0] = 180.0
+pb.power_step(); assert not pb.standby  # woken 49 s ago
+clock[0] = 200.0
+pb.power_step(); assert pb.standby
+pb.docked = False  # undocked with the Create3 button
+pb.power_step(); assert not pb.standby
+pb.active_t = clock[0]  # drove around using the page, then docks: sleeps at once
+pb.trail, pb.route, pb.pose = None, None, (0.0, 0.0, 0.0)
+server.Bot.on_dock(pb, types.SimpleNamespace(is_docked=True))
+pb.power_step(); assert pb.standby
+print('standby ok')

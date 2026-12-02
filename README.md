@@ -120,6 +120,27 @@ Measured with the main page open in NN mode: `server.py` 235 % -> 89 % CPU, Pi i
   started: the page doesn't use it.
 - Search status changes are logged: `journalctl -u tb4web | grep web_ui` shows what a search did.
 
+## Standby while charging
+
+On the dock it **sleeps**: right when it docks (and when the server starts on the dock), and again 60 s after the
+last thing done on the page. Asleep:
+- LiDAR motor off (`/stop_motor`), camera frames and odometry not taken in, map picture redrawn every 5 s only
+- Pi CPU governor `powersave` (600 MHz) via `/usr/local/bin/tb4-cpufreq` (root helper, accepts only
+  `powersave|ondemand`) + `/etc/sudoers.d/tb4web` (`ubuntu ALL=(root) NOPASSWD: /usr/local/bin/tb4-cpufreq`).
+  `server.py` sets `ondemand` at start, so a crash while asleep can't leave it slow
+The web server keeps running: purple *Standby - Wake* badge, STANDBY picture instead of the camera. *Wake* or any
+action (Undock, Calibrate, Search, Drive, settings) wakes it; LiDAR back in a few seconds. Off the dock it is always
+awake (also when undocked with the Create3 button).
+
+Also off for good: **TurtleBot 4 diagnostics** (`TURTLEBOT4_DIAGNOSTICS="0"` in `/etc/turtlebot4/setup.bash`, old
+file `setup.bash.diagnostics-on`): 36 % of a core, only for the TB4 health monitor, not used here.
+
+Measured on the dock (battery current, ~1 min averages, the reading is noisy): awake +0.39 A into the battery,
+asleep +0.49 A (~25 % faster charging); web server 20 % -> 11 % CPU asleep.
+
+Not done: `/oakd/stop_camera` - on this robot the call never returns and `start_camera` then hangs, so the camera is
+gone until `sudo systemctl restart turtlebot4`. The camera stays powered; nobody reads it.
+
 ## Crashes
 
 `start.sh` restarts `server.py` if it dies (~9 s). It runs with `-X faulthandler`, so a crash inside C code

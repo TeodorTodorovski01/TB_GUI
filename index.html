@@ -6,6 +6,7 @@
 body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:760px;margin-inline:auto}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 h1{font-size:20px;margin:0 auto 0 0}
+.badge.wake{border:0;color:inherit;cursor:pointer;background:#5e35b1}
 .badge{padding:4px 10px;border-radius:999px;background:var(--lvl,#333);font-size:14px;white-space:nowrap}
 .ok{--lvl:#1e6b3a}.warn{--lvl:#8a6d00}.bad{--lvl:#9b2222}
 /* charging: blue around the bolt, sweeping into the battery-level colour */
@@ -89,6 +90,7 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
   <span id="link" class="badge">connecting...</span>
   <span id="dk" class="badge">dock: ?</span>
   <span id="bat" class="badge">battery: ?</span>
+  <button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
   <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
 </header>
 
@@ -225,6 +227,7 @@ document.addEventListener('keyup', e => { if (e.key === held) { held = null; unl
 $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
 $('home').onclick = () => api('home');
+$('wake').onclick = () => api('wake');
 
 // pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
 // One JPEG at a time per view: the next is asked for only when the last arrived, so a slow link never piles up
@@ -357,6 +360,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%') + eta,
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   $('dock').disabled = i.docked === true;
+  $('wake').hidden = !i.standby;
   $('undock').disabled = i.docked === false;
   $('home').disabled = i.docked !== false || !i.crumbs || i.returning;
   $('home').textContent = i.returning ? 'Returning... (STOP to cancel)' : `\u2302 Return to dock (${i.crumbs} crumbs)`;

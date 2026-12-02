@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-import os, time, threading, json, math
+import os, time, threading, json, math, subprocess
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import cv2
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
@@ -11,6 +12,7 @@ from cv_bridge import CvBridge
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
+from std_srvs.srv import Empty
 from irobot_create_msgs.action import Undock, Dock
 # hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
 from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector
@@ -29,6 +31,8 @@ CAM_X, CAM_Z = -0.06, 0.244  # camera from base_link (tf base_link -> oakd_rgb_c
 LIDAR_X, LIDAR_Z = -0.04, 0.193
 REVERSE_MAX = 0.10       # m of reversing without driving forward, except manual driving on the drive page. The Create3's
                          # own limit is off (safety_override backup_only, set on the base) because the Pi can't toggle it
+STANDBY_AFTER = 60.0     # s: on the dock it sleeps (standby: LiDAR motor off, camera frames not used) right when it
+                         # docks, and again this long after the last thing done on the page (Wake, Calibrate, ...)
 LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
 RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
@@ -65,13 +69,13 @@ class Bot(Node):
         self._bl, self._jpg, self._logged = (None, []), {}, ''  # colour blobs of the last frame; rendered pictures
         self.create_timer(0.1, self.watchdog)
         self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
-        self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
+        self.img_sub = self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
         self.path, self.goal, self.bans = [], None, {}  # search: waypoints, spot it is going to, failed goals -> until
         self.crumbs, self.ck, self.cbans = [], 0, {}  # return: crumbs to the dock, the one it heads for, blocked ones
         self.prog, self.blocked, self.pick_t, self._pts, self.steer_w = None, None, 0.0, (None, None), None
-        self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
+        self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
         self.docked = self.battery = None  # None until the base reports
@@ -97,6 +101,12 @@ class Bot(Node):
         self.status = 'calibrated - press Search' if self.calibrated else 'not calibrated - press Calibrate'
         threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
+        # standby (docked + idle): LiDAR motor off and no camera frames taken in. The web server keeps running, so the
+        # page wakes it. The camera itself stays on: /oakd/stop_camera never returns on this robot's driver and
+        # start_camera then hangs (camera gone until the turtlebot4 service restarts)
+        self.standby, self.active_t = False, 0.0  # 0: starting up on the dock sleeps at once too
+        self.lidar_c = {False: self.create_client(Empty, '/stop_motor'), True: self.create_client(Empty, '/start_motor')}
+        self.create_timer(2.0, self.power_step)
 
     def sub_ir(self):
         want = self.searching or self.returning or time.monotonic() - self.drive_seen < 3
@@ -128,6 +138,43 @@ class Bot(Node):
         if self.pose:
             self.map.update(self.pose, m.ranges, m.angle_min, m.angle_increment, LIDAR_YAW)
 
+    def power_step(self):
+        """Standby on the dock: right after docking (on_dock), else STANDBY_AFTER after the last page action; awake
+        whenever it is off the dock (e.g. undocked from the Create3's button) or something was done on the page."""
+        idle = self.docked is True and not (self.searching or self.returning) and time.monotonic() - self.active_t > STANDBY_AFTER
+        if idle and not self.standby:
+            self.set_power(False)
+        elif not idle and self.standby and self.docked is not True:
+            self.set_power(True)
+
+    def wake(self):
+        """Something was done on the page: stay awake for STANDBY_AFTER, and wake up now if in standby."""
+        self.active_t = time.monotonic()
+        if self.standby:
+            self.set_power(True)
+
+    def set_power(self, on):
+        self.standby = not on
+        c = self.lidar_c[on]
+        if c.service_is_ready():
+            c.call_async(Empty.Request())
+        else:
+            self.get_logger().warn(f'{c.srv_name} not available')
+        # camera frames and odometry (20/s, ~9 % CPU just to receive) aren't needed on the dock
+        for attr, topic, typ, cb in (('img_sub', '/oakd/rgb/preview/image_raw', Image, self.on_image),
+                                     ('odom_sub', '/odom', Odometry, self.on_odom)):
+            if on and getattr(self, attr) is None:
+                setattr(self, attr, self.create_subscription(typ, topic, cb, qos_profile_sensor_data))
+            elif not on and getattr(self, attr) is not None:
+                self.destroy_subscription(getattr(self, attr))
+                setattr(self, attr, None)
+        cpu_governor('ondemand' if on else 'powersave')
+        if not on:
+            self.frame, self.scan = None, None  # no stale picture / scan while off
+        self.status = ('woke up - LiDAR spinning up (a few seconds)' if on else
+                       'standby: LiDAR off, camera not used, so it charges faster - press Wake, or just Undock / Calibrate')
+        self.get_logger().info(self.status)
+
     def on_odom(self, m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         self.pose = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
@@ -137,8 +184,9 @@ class Bot(Node):
     def on_dock(self, m):
         if self.docked and not m.is_docked and self.pose:  # just left the dock: new trail starts here
             self.trail = explore.Trail(self.pose[:2])
-        elif m.is_docked and self.docked is False:  # just docked: trail done
+        elif m.is_docked and self.docked is False:  # just docked: trail done, go to sleep now
             self.trail, self.route = explore.Trail(), []
+            self.active_t = 0.0
         self.docked = m.is_docked
 
     def start_return(self, msg):
@@ -351,9 +399,11 @@ class Bot(Node):
 
     def jpeg(self, kind):
         """Picture for the page, drawn at most every RENDER_DT[kind] however many viewers ask."""
+        if self.standby and kind != 'map':
+            return STANDBY_JPG
         now = time.monotonic()
         t, jpg = self._jpg.get(kind, (0.0, None))
-        if now - t >= RENDER_DT[kind]:
+        if now - t >= RENDER_DT[kind] * (25 if self.standby else 1):  # map in standby: nothing moves, every 5 s
             jpg = self.render(kind)
             self._jpg[kind] = (now, jpg)
         return jpg
@@ -674,6 +724,24 @@ class Bot(Node):
 
 bot = None
 
+
+def cpu_governor(g):
+    """Pi CPU clock policy: 'powersave' (600 MHz) in standby, 'ondemand' otherwise. Needs the root helper
+    /usr/local/bin/tb4-cpufreq + a sudoers line (README); without them it just logs and carries on."""
+    try:
+        subprocess.run(['sudo', '-n', '/usr/local/bin/tb4-cpufreq', g], timeout=3, check=True, capture_output=True)
+    except Exception as e:
+        print(f'cpu governor {g}: {e}', flush=True)
+_img = np.full((250, 250, 3), 30, np.uint8)
+for _k, (_t, _sc, _y) in enumerate((('STANDBY', 0.9, 110), ('LiDAR off, camera idle', 0.45, 140), ('charging faster', 0.45, 162))):
+    _w = cv2.getTextSize(_t, cv2.FONT_HERSHEY_SIMPLEX, _sc, 2 if _k == 0 else 1)[0][0]
+    cv2.putText(_img, _t, ((250 - _w) // 2, _y), cv2.FONT_HERSHEY_SIMPLEX, _sc, (200, 200, 200), 2 if _k == 0 else 1)
+STANDBY_JPG = cv2.imencode('.jpg', _img)[1].tobytes()  # shown instead of the camera while in standby
+
+# page actions that count as using the robot: they wake it from standby / keep it awake. Just watching doesn't
+WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/home', '/api/undock', '/api/dock',
+         '/api/mode', '/api/target', '/api/set'}
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'  # keep-alive: no new TCP connection per request (every reply has Content-Length)
     def log_message(self, *a): pass
@@ -687,6 +755,10 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path in WAKES:
+            bot.wake()
+        if u.path == '/api/wake':
+            return self.reply(200, bot.status)
         if u.path in ('/', '/drive'):  # /drive = same page, big drive layout
             with open(os.path.join(DIR, 'index.html'), 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
@@ -710,7 +782,7 @@ class H(BaseHTTPRequestHandler):
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
-                                               'searching': bot.searching, 'returning': bot.returning,
+                                               'searching': bot.searching, 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts)}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
@@ -809,6 +881,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':  # importable for tests
     rclpy.init()
+    cpu_governor('ondemand')  # a crash while in standby must not leave the CPU slow for driving
     bot = Bot()
     threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
     # pictures on 8002: browsers allow ~6 connections per host:port, pictures must not starve STOP on 8000
