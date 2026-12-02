@@ -1,0 +1,5 @@
+# Test image = the robot's software (ROS 2 Jazzy, Ubuntu 24.04, OpenCV 4.6), so the tests run on the PC.
+# Build: podman build -t tbgui-test .ci   Run: .ci/test.sh
+FROM docker.io/library/ros:jazzy-ros-base
+RUN apt-get update && apt-get install -y --no-install-recommends python3-opencv ros-jazzy-cv-bridge \
+    ros-jazzy-irobot-create-msgs ros-jazzy-vision-msgs ros-jazzy-depthai-ros-msgs && rm -rf /var/lib/apt/lists/*
