@@ -34,6 +34,13 @@ button:disabled{opacity:.35;cursor:not-allowed}
 .row{display:flex;gap:6px;margin-top:8px}.row button{flex:1}
 #calpanel{display:none}
 body.calib #calpanel{display:block}
+#tune{margin-top:12px;border-top:1px solid #333;padding-top:8px}
+#tune h3{font-size:14px;margin:4px 0}
+#tune label{display:grid;grid-template-columns:1fr auto;font-size:13px;color:#ccc;margin-top:8px}
+#tune label.chk{display:flex;gap:8px;align-items:center;font-size:15px}
+#tune input[type=range]{grid-column:1/3;width:100%;accent-color:#3f3}
+#tune output{color:#fff;font-variant-numeric:tabular-nums}
+#swatch{height:12px;border-radius:6px;margin:6px 0}
 .dots{font-size:22px;letter-spacing:4px;color:#3f3}
 #find{background:#1565c0;width:100%;margin-top:8px}
 @media (max-width:560px){.cards{grid-template-columns:1fr}}
@@ -81,6 +88,7 @@ body.calib #calpanel{display:block}
         <b style="color:#aaa">grey</b> = right colour, wrong shape.</p>
       <div class="dots" id="dots">&#9675;&#9675;&#9675;&#9675;</div>
       <div class="row"><button id="cap">Capture</button><button id="rst">Start over</button></div>
+      <div id="tune" hidden><h3>Fine-tune <span class="hint">(live; saved when you let go)</span></h3><div id="swatch" title="colour band"></div></div>
     </div>
     <button id="find" disabled>2. Search</button>
     <p class="hint" id="findhint">Calibrate first.</p>
@@ -111,6 +119,7 @@ const keys = {ArrowUp: 'forward', ArrowDown: 'back', ArrowLeft: 'turn left', Arr
 let held = null;
 const unlight = () => document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on'));
 document.addEventListener('keydown', e => {
+  if (e.target.matches('input, select, textarea')) return;  // arrows on a slider move the slider, not the robot
   const b = keys[e.key] && document.querySelector(`.pad button[aria-label="${keys[e.key]}"]`);
   if (!b) return;
   e.preventDefault();  // no page scroll
@@ -128,8 +137,36 @@ const resetCam = () => { $('cam').src = stream('view'); $('mask').src = stream('
 $('vid').onclick = resetCam;
 resetCam();
 
-$('cal').onclick = () => document.body.classList.toggle('calib');
-$('cap').onclick = () => api('capture');
+$('cal').onclick = () => { if (document.body.classList.toggle('calib')) loadCfg(); };
+$('cap').onclick = () => api('capture').then(loadCfg);
+
+// fine-tune: every slider changes mask + video live (/api/set); letting go also saves to colors.json
+const TUNE = [['h_from', 'Hue from', 0, 179, 1], ['h_to', 'Hue to (less than "from" = wraps through red)', 0, 179, 1],
+  ['s_min', 'Colour strength min', 0, 255, 1], ['s_max', 'Colour strength max', 0, 255, 1],
+  ['v_min', 'Brightness min', 0, 255, 1], ['v_max', 'Brightness max', 0, 255, 1],
+  ['shape_tol', 'Shape tolerance (higher = looser)', 0.3, 3, 0.1],
+  ['min_size', 'Ignore blobs smaller than (% of image)', 0.05, 5, 0.05],
+  ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]];
+$('tune').insertAdjacentHTML('beforeend', '<label class="chk"><input type="checkbox" id="t_shape_on"> Use shape</label>' +
+  TUNE.map(([k, t, a, b, st]) => `<label for="t_${k}">${t}<output id="o_${k}"></output><input type="range" id="t_${k}" min="${a}" max="${b}" step="${st}"></label>`).join(''));
+const hue = h => `hsl(${h * 2},90%,50%)`;
+const fill = c => {
+  TUNE.forEach(([k]) => { if ($('t_' + k) !== document.activeElement) $('t_' + k).value = c[k]; $('o_' + k).textContent = c[k]; });
+  $('t_shape_on').checked = !!c.shape_on;
+  $('t_shape_tol').disabled = !c.shape_on;
+  $('swatch').style.background = `linear-gradient(90deg,${hue(c.h_from)},${c.h_from > c.h_to ? hue(180) + ',' : ''}${hue(c.h_to)})`;
+};
+const setCfg = (k, v, save) => fetch(`/api/set?${k}=${v}` + (save ? '&save=1' : '')).then(r => r.json()).then(fill).catch(() => {});
+let pend = null, tm = null;  // while dragging send at most every 100 ms
+const live = (k, v) => { pend = [k, v]; tm = tm || setTimeout(() => { tm = null; setCfg(...pend); }, 100); };
+TUNE.forEach(([k]) => {
+  const el = $('t_' + k);
+  el.oninput = () => { $('o_' + k).textContent = el.value; live(k, el.value); };
+  el.onchange = () => setCfg(k, el.value, true);
+});
+$('t_shape_on').onchange = e => setCfg('shape_on', e.target.checked ? 1 : 0, true);
+const loadCfg = () => fetch('/api/settings').then(r => r.ok ? r.json() : null)
+  .then(c => { $('tune').hidden = !c; if (c) fill(c); }).catch(() => {});
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
 

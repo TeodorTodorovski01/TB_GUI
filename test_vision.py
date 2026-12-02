@@ -49,6 +49,16 @@ img = with_rect(80, 80); cv2.circle(img, (50, 125), 25, RED, -1)
 assert vision.detect(img, ranges, shape)[0] < -0.4
 # object cut off by the frame edge in every shot -> no shape, colour still works
 assert vision.learn_shape([on_wall(RED, 125, 140)], ranges) is None
+# UI settings <-> ranges: plain band, both red-wrap layouts
+for r in ([([10, 60, 40], [30, 255, 255])],
+          [([0, 60, 40], [8, 255, 255]), ([170, 60, 40], [179, 255, 255])],
+          [([172, 60, 40], [179, 255, 255]), ([0, 60, 40], [6, 255, 255])]):
+    c = vision.to_cfg(r)
+    assert vision.to_cfg(vision.to_ranges(c)) == c, (r, c)
+    assert (c['h_from'] > c['h_to']) == (len(r) == 2), c
+# looser shape tolerance lets the square through
+assert vision.detect(with_rect(60, 60), ranges, shape, tol=0.3) is None
+assert vision.detect(with_rect(60, 60), ranges, shape, tol=3.0) is not None
 # grey object -> no colour to learn
 assert vision.hsv_range([vision.crop_box(on_wall((128, 128, 128), 125, 40))]) is None
 print('ok')

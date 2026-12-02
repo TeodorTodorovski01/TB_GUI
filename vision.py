@@ -47,7 +47,21 @@ def mask(bgr, ranges):
     return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
 
 
-SHAPE_TOL = [0.08, 0.08, 0.08, 0.25]  # slack added around what the 4 shots showed; last one is relative
+SHAPE_TOL = [0.08, 0.08, 0.08, 0.25]  # slack around what the 4 shots showed (x the UI tolerance); last one is relative
+
+
+def to_cfg(ranges):
+    """hsv_range() output -> editable colour settings. h_from > h_to means the hue band wraps through 0 (red)."""
+    (lo, hi), *rest = ranges
+    h_from, h_to = (lo[0], hi[0]) if not rest else (lo[0], rest[0][1][0]) if lo[0] > 0 else (rest[0][0][0], hi[0])
+    return {'h_from': h_from, 'h_to': h_to, 's_min': lo[1], 's_max': hi[1], 'v_min': lo[2], 'v_max': hi[2]}
+
+
+def to_ranges(c):
+    lo, hi = [c['s_min'], c['v_min']], [c['s_max'], c['v_max']]
+    if c['h_from'] <= c['h_to']:
+        return [([c['h_from']] + lo, [c['h_to']] + hi)]
+    return [([c['h_from']] + lo, [179] + hi), ([0] + lo, [c['h_to']] + hi)]
 
 
 def features(c):
@@ -70,16 +84,17 @@ def learn_shape(frames, ranges):
                 fs.append(features(c))
     if not fs:
         return None
-    lo, hi = np.min(fs, 0), np.max(fs, 0)
-    tol = np.array(SHAPE_TOL) * [1, 1, 1, hi[3]]
-    return {'lo': (lo - tol).tolist(), 'hi': (hi + tol).tolist()}
+    return {'lo': np.min(fs, 0).tolist(), 'hi': np.max(fs, 0).tolist()}  # raw; slack is added at check time
 
 
-def blobs(bgr, ranges, shape=None, min_frac=0.002):
+def blobs(bgr, ranges, shape=None, min_frac=0.002, tol=1.0):
     """Every colour blob above min_frac, biggest first: (x offset -1..+1, area fraction, (x, y, w, h), shape_ok)."""
     m = mask(bgr, ranges)
     H, W = m.shape
     out = []
+    if shape:
+        slack = np.array(SHAPE_TOL) * tol * [1, 1, 1, shape['hi'][3]]
+        lo, hi = np.array(shape['lo']) - slack, np.array(shape['hi']) + slack
     for c in cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         area = cv2.contourArea(c) / m.size
         if area < min_frac:
@@ -87,11 +102,11 @@ def blobs(bgr, ranges, shape=None, min_frac=0.002):
         x, y, w, h = cv2.boundingRect(c)
         cut = x == 0 or y == 0 or x + w >= W or y + h >= H
         # shortcut: blobs cut by the frame edge skip the shape check (outline is incomplete); add a stricter rule if edges give false hits
-        ok = shape is None or cut or all(l <= v <= u for l, v, u in zip(shape['lo'], features(c), shape['hi']))
+        ok = shape is None or cut or bool(np.all((lo <= features(c)) & (features(c) <= hi)))
         out.append(((x + w / 2) / W * 2 - 1, area, (x, y, w, h), ok))
     return sorted(out, key=lambda b: -b[1])
 
 
-def detect(bgr, ranges, shape=None, min_frac=0.002):
+def detect(bgr, ranges, shape=None, min_frac=0.002, tol=1.0):
     """-> (x offset -1 left .. +1 right, area fraction, (x, y, w, h)) of the biggest blob with the right shape, or None."""
-    return next((b[:3] for b in blobs(bgr, ranges, shape, min_frac) if b[3]), None)
+    return next((b[:3] for b in blobs(bgr, ranges, shape, min_frac, tol) if b[3]), None)

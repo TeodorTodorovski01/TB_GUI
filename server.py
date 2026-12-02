@@ -22,7 +22,12 @@ HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if L
 LIDAR_YAW = math.pi / 2  # TB4 rplidar_link faces 90 deg left of base_link (turtlebot4_description); verify: tf2_echo base_link rplidar_link
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
-STOP_AREA = 0.06         # blob fills 6% of image: target reached (small balls sit below the LiDAR plane)
+# UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
+LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
+          'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
+          'min_size': (0.05, 5.0, float), 'stop_size': (1.0, 50.0, float)}
+# min_size / stop_size are % of the image; stop_size: target this big = reached (small balls sit below the LiDAR plane)
+DEFAULTS = {'shape_on': 1, 'shape_tol': 1.0, 'min_size': 0.2, 'stop_size': 6.0}
 
 class Bot(Node):
     def __init__(self):
@@ -44,9 +49,8 @@ class Bot(Node):
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
         self.goals = []  # dock/undock goals, cancelled by STOP
-        c = json.load(open(CALIB)) if os.path.exists(CALIB) else None
-        c = {'ranges': c, 'shape': None} if isinstance(c, list) else c  # colors.json v1 was a bare range list
-        self.ranges, self.shape = (c['ranges'], c['shape']) if c else (None, None)
+        c = json.load(open(CALIB)) if os.path.exists(CALIB) else {}
+        self.cfg, self.shape = c.get('cfg'), c.get('shape')  # cfg: colour + DEFAULTS keys, None = not calibrated
         self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
         self.create_timer(0.1, self.search_step)
 
@@ -65,13 +69,36 @@ class Bot(Node):
         if r is None:
             self.samples.pop()
             return 'no clear colour in the green square - move the object closer so it fills it'
-        self.ranges, self.shape = r, vision.learn_shape(self.samples, r)  # live preview after every shot
+        # live preview after every shot; keeps the user's shape/size settings from before
+        self.cfg = {**DEFAULTS, **(self.cfg or {}), **vision.to_cfg(r)}
+        self.shape = vision.learn_shape(self.samples, r)
         if len(self.samples) < SHOTS:
             return f'shot {len(self.samples)}/{SHOTS} taken'
-        with open(CALIB, 'w') as f:
-            json.dump({'ranges': self.ranges, 'shape': self.shape}, f)
+        self.save()
         return 'calibrated (colour + shape) - press Search' if self.shape else \
             'calibrated (colour only: object was never fully in view, shape skipped) - press Search'
+
+    @property
+    def ranges(self):
+        return vision.to_ranges(self.cfg) if self.cfg else None
+
+    def save(self):
+        with open(CALIB, 'w') as f:
+            json.dump({'cfg': self.cfg, 'shape': self.shape}, f)
+
+    def set(self, q):
+        """Apply settings from the UI (query dict), clamped to LIMITS. Unknown keys are ignored."""
+        for k, v in q.items():
+            if k in LIMITS:
+                lo, hi, typ = LIMITS[k]
+                try:
+                    self.cfg[k] = typ(min(hi, max(lo, float(v[0]))))
+                except ValueError:
+                    pass
+
+    def blobs(self, f):
+        c = self.cfg
+        return vision.blobs(f, self.ranges, self.shape if c['shape_on'] else None, c['min_size'] / 100, c['shape_tol'])
 
     def lidar(self, bearing, half):
         """Closest LiDAR hit within +-half rad of bearing (base frame, + = left)."""
@@ -89,7 +116,7 @@ class Bot(Node):
             img = vision.mask(f, r) if r else f[:, :, 0] * 0
         else:
             img, best = f.copy(), True
-            for _, _, (x, y, w, h), ok in (vision.blobs(f, r, self.shape) if r else []):
+            for _, _, (x, y, w, h), ok in (self.blobs(f) if r else []):
                 # red = target, orange = right colour+shape but smaller, grey = right colour, wrong shape
                 col, t = ((0, 0, 255), 2) if ok and best else ((0, 165, 255), 1) if ok else ((160, 160, 160), 1)
                 best = best and not ok
@@ -120,14 +147,14 @@ class Bot(Node):
             return self.stop_search('connection lost - stopped')
         if self.frame is None or self.scan is None:
             return self.stop_search('no camera/LiDAR data')
-        hit = vision.detect(self.frame, self.ranges, self.shape)
+        hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
         if hit is None:
             self.status = 'searching...'
             return self.drive(0.0, 0.5 * self.turn)
         err, area, _ = hit
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
         dist = self.lidar(-err * HFOV / 2, math.radians(3))
-        if area > STOP_AREA or dist < STOP_DIST:
+        if area > self.cfg['stop_size'] / 100 or dist < STOP_DIST:
             return self.stop_search('found it' + (f' ({dist:.2f} m)' if dist < math.inf else ''))
         x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
         self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
@@ -181,6 +208,15 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
                                                'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
                                                'searching': bot.searching}), 'application/json')
+        if u.path == '/api/settings':
+            return self.reply(200, json.dumps(bot.cfg), 'application/json') if bot.cfg else self.reply(409, 'calibrate first')
+        if u.path == '/api/set':  # live; &save=1 also writes colors.json (sent when a slider is released)
+            if not bot.cfg:
+                return self.reply(409, 'calibrate first')
+            bot.set(q)
+            if q.get('save') == ['1']:
+                bot.save()
+            return self.reply(200, json.dumps(bot.cfg), 'application/json')
         if u.path == '/api/capture':
             bot.status = bot.capture(); return self.reply(200, bot.status)
         if u.path == '/api/reset':
