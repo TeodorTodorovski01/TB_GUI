@@ -293,14 +293,16 @@ class Map:
         return big
 
 
-    def image_up(self, pose, trail=(), route=(), pts=None, gaps=(), px=500, span=6.0):
-        """Driving map: robot in the centre pointing up, span x span m at px x px. pts = live LiDAR points and
-        gaps = too-narrow openings [((fwd, left), (fwd, left))], both in the robot frame (m)."""
+    def image_up(self, pose, trail=(), route=(), pts=None, gaps=(), px=500, span=6.0, back=0.5):
+        """Driving map: robot pointing up, span x span m at px x px; back = part of the map behind the robot (0.5 =
+        robot in the centre). pts = live LiDAR points and gaps = too-narrow openings [((fwd, left), (fwd, left))],
+        both in the robot frame (m)."""
         x, y, th = pose
         s, c, sn, h = px / span, math.cos(th), math.sin(th), px / 2
+        hy = px * (1 - back)  # robot row
 
         def scr(fwd, left):  # robot frame -> pixel
-            return int(h - left * s), int(h - fwd * s)
+            return int(h - left * s), int(hy - fwd * s)
 
         def to_px(p):  # odom -> pixel
             dx, dy = p[0] - x, p[1] - y
@@ -310,13 +312,13 @@ class Map:
         cx0 = self.origin[0] - x + (0.5 - SIZE / 2) * RES
         cy0 = self.origin[1] - y + (0.5 - SIZE / 2) * RES
         M = np.float32([[s * sn * RES, -s * c * RES, h + s * sn * cx0 - s * c * cy0],
-                        [-s * c * RES, -s * sn * RES, h - s * c * cx0 - s * sn * cy0]])
+                        [-s * c * RES, -s * sn * RES, hy - s * c * cx0 - s * sn * cy0]])
         big = cv2.warpAffine(img, M, (px, px), flags=cv2.INTER_NEAREST, borderValue=(35, 35, 35))
         for r in (0.5, 1, 2):  # 0.5 / 1 / 2 m rings for scale
-            cv2.circle(big, (int(h), int(h)), int(r * s), (70, 70, 70), 1)
+            cv2.circle(big, (int(h), int(hy)), int(r * s), (70, 70, 70), 1)
         for p in trail:
             cv2.circle(big, to_px(p), 3, (0, 220, 255), -1)
-        line = [(int(h), int(h))] + [to_px(p) for p in route]
+        line = [(int(h), int(hy))] + [to_px(p) for p in route]
         for a, b in zip(line, line[1:]):
             cv2.line(big, a, b, (0, 255, 0), 2)
         if pts is not None:

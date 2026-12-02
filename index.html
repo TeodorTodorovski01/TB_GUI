@@ -66,20 +66,22 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
 @media (max-width:560px){.cards{grid-template-columns:1fr}.views{grid-template-columns:1fr 1fr}}
 /* drive page (/drive): big camera (true 1:1 of the preview) with the side IR sensors left/right, heading-up map below */
 .navbtn{font-size:15px;padding:6px 12px;border-radius:8px;background:#1565c0;color:#fff;text-decoration:none;white-space:nowrap}
-#dview{display:none}
+#dview,#dmapcol{display:none}
 body.drivemode{max-width:1280px}
-body.drivemode .views, body.drivemode #findcard, body.drivemode #vid{display:none}
+body.drivemode .views, body.drivemode .cards{display:none}  /* drive panel hidden: the keyboard still uses its buttons */
+body.drivemode #dmapcol{display:block;max-width:600px;width:100%;margin:10px auto 0}
+.drow button{flex:1;font-size:14px;padding:8px 6px}
 body.drivemode #dview{display:grid;grid-template-columns:110px minmax(0,600px) 110px;gap:8px;justify-content:center}
-body.drivemode .cards{grid-template-columns:1fr;max-width:600px;margin:10px auto 0}
 body.drivemode main{display:flex;flex-direction:column}
 body.drivemode #stop{order:-1}  /* STOP above the video */
-@media (min-width:1150px){body.drivemode main{display:grid;grid-template-columns:auto 320px;gap:0 12px;align-items:start}
+@media (min-width:1150px){body.drivemode main{display:grid;grid-template-columns:auto minmax(360px,1fr);gap:0 12px;align-items:start}
   body.drivemode #stop{grid-column:1/-1;grid-row:1}
   body.drivemode #dview{grid-column:1;grid-row:2}
-  body.drivemode .cards{grid-column:2;grid-row:2;margin:0}}
+  body.drivemode #dmapcol{grid-column:2;grid-row:2;margin:0;max-width:none}}
 @media (max-width:700px){body.drivemode #dview{grid-template-columns:64px minmax(0,1fr) 64px}}
 .dmain img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
-#dmapbox{position:relative;margin-top:8px}
+#dmapbox{position:relative}
+#dmap{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
 #hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #hud text{font-family:system-ui,sans-serif;font-weight:bold;text-anchor:middle;dominant-baseline:middle;paint-order:stroke;stroke:#000;fill:#fff}
 #zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
@@ -112,15 +114,21 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 <section id="dview">
   <div class="dside" id="irl"></div>
   <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot">
-    <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot in the centre facing up"><svg id="hud" aria-hidden="true"></svg>
-      <div id="zoom"></div></div>
-    <p class="dnote">Map: robot to scale in the centre facing up, IR sensors as parking-sensor arcs (green far, red
-      touching; number = IR value), rings 0.5 / 1 / 2 m, orange = LiDAR now, white = walls, grey = floor,
-      green = checked by the camera (search), green line = path, yellow = breadcrumbs,
-      <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p>
     <p class="dnote" style="color:#fa0">Reverse is unlimited on this page: the robot has <b>no cliff sensors at the back</b> - look behind it.
       Elsewhere (main page, search) reversing stops after 10 cm until it drives forward.</p></div>
   <div class="dside" id="irr"></div>
+</section>
+<section id="dmapcol">
+    <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot near the bottom facing up"><svg id="hud" aria-hidden="true"></svg>
+      <div id="zoom"></div></div>
+    <div class="row drow"><button data-for="undock">Undock</button><button data-for="dock">Dock</button>
+      <button data-for="home">&#8962; Return to dock</button><button data-for="clearmap">Clear map</button></div>
+    <p class="dnote">Drive with the keyboard: hold <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = STOP,
+      <b>W</b>/<b>S</b> drive speed, <b>E</b>/<b>Q</b> turn speed (<span id="dspd"></span>).</p>
+    <p class="dnote">Map: robot to scale near the bottom facing up (a fifth of the map is behind it), IR sensors to scale: faint = what each one can see (30 cm),
+      coloured up to the bright arc = distance to the thing (green &gt; 20 cm, yellow, orange, red &lt; 5 cm), rings 0.5 / 1 / 2 m, orange = LiDAR now, white = walls, grey = floor,
+      green = checked by the camera (search), green line = path, yellow = breadcrumbs,
+      <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p>
 </section>
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
@@ -265,6 +273,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rese
 if (DRIVE) {
   document.body.classList.add('drivemode');
   document.title = 'TurtleBot 4 - drive';
+  document.querySelectorAll('.drow button').forEach(b => { b.onclick = () => $(b.dataset.for).click(); });
+  const dspd = () => { $('dspd').textContent = `${spd.lin.toFixed(2)} m/s, ${spd.turn.toFixed(1)} rad/s`; };
+  dspd(); document.addEventListener('keydown', () => setTimeout(dspd));
   $('navbtn').textContent = '\u2190 Back'; $('navbtn').href = '/';
   // IR proximity sensors (Create3 bumper, 7): left ones left of the video, right ones right; front at the top
   const SIDES = {irl: ['front_center_left', 'front_left', 'left', 'side_left'], irr: ['front_center_right', 'front_right', 'right']};
@@ -278,14 +289,18 @@ if (DRIVE) {
   // bumper ~15.4 cm from the centre (Create3 URDF)
   const IR_DIR = {side_left: 1.14, left: 0.66, front_left: 0.35, front_center_left: 0.05,
                   front_center_right: -0.24, front_right: -0.59, right: -1.14};
-  const BANDS = [[1500, '#e53935'], [900, '#fb8c00'], [500, '#fdd835'], [150, '#43a047']];  // inner (touching) -> outer
+  // IR value -> distance from the bumper: value ~ IR_A / (d + 2 cm)^2 (~150 at 25 cm, ~900 at 9 cm). shortcut: one curve
+  // for every surface (dark / shiny things read further / closer); calibrate IR_A on the robot with a ruler
+  const IR_A = 10.9, IR_RANGE = 0.30, BUMPER = 0.171, BACK = 0.2;  // BACK: server.py DMAP_BACK
+  const irDist = v => v >= 80 ? Math.max(0, Math.sqrt(IR_A / v) - 0.02) : null;
+  const irCol = d => d < 0.05 ? '#e53935' : d < 0.10 ? '#fb8c00' : d < 0.20 ? '#fdd835' : '#43a047';
   const NS = 'http://www.w3.org/2000/svg', hud = $('hud'), arcs = {};
   const svg = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return hud.appendChild(e); };
   const pt = (r, a) => [-r * Math.sin(a) * 1000, -r * Math.cos(a) * 1000];  // r in m, a: + = left of straight ahead
   const ring = (r0, r1, a, w) => `M${pt(r0, a - w)}A${r0 * 1000},${r0 * 1000} 0 0 0 ${pt(r0, a + w)}` +
                                  `L${pt(r1, a + w)}A${r1 * 1000},${r1 * 1000} 0 0 1 ${pt(r1, a - w)}Z`;
   const drawHud = () => {
-    hud.setAttribute('viewBox', `${-span * 500} ${-span * 500} ${span * 1000} ${span * 1000}`);
+    hud.setAttribute('viewBox', `${-span * 500} ${-span * (1 - BACK) * 1000} ${span * 1000} ${span * 1000}`);
     hud.replaceChildren();
     svg('image', {href: '/robot.svg', x: -171, y: -171, width: 342, height: 342});  // Create3: 34.2 cm across
     const dirs = Object.values(IR_DIR).sort((p, q) => p - q);
@@ -293,8 +308,9 @@ if (DRIVE) {
       const lr = 0.42 + dirs.indexOf(a) % 2 * 0.08;  // every other number further out: the front ones are close together
       const gap = Math.min(...dirs.filter(d => d !== a).map(d => Math.abs(d - a)));
       const w = Math.min(0.16, gap / 2 - 0.025);  // arc half-width: never touches the neighbour's
-      arcs[n] = {bands: BANDS.map(([, c], i) => svg('path', {d: ring(0.185 + i * 0.045, 0.215 + i * 0.045, a, w),
-                                                            fill: c, 'fill-opacity': 0.12})),
+      // to scale: faint = what the sensor can see (30 cm), filled = free space up to the thing, bright arc = the thing
+      svg('path', {d: ring(BUMPER, BUMPER + IR_RANGE, a, w), fill: '#9ccc65', 'fill-opacity': 0.07});
+      arcs[n] = {a, w, gap: svg('path', {d: '', 'fill-opacity': 0.28}), hit: svg('path', {d: '', 'fill-opacity': 0.95}),
                  text: svg('text', {x: pt(lr, a)[0], y: pt(lr, a)[1], 'font-size': span * 20, 'stroke-width': span * 5,
                                    opacity: 0.45})};
       arcs[n].text.textContent = '-';
@@ -308,11 +324,18 @@ if (DRIVE) {
     drawHud(); pull($('dmap'), 'dmap');
   };
   const showIr = ir => {
-    for (const [n, a] of Object.entries(arcs)) {
-      const v = ir[n];
-      BANDS.forEach(([t], i) => a.bands[i].setAttribute('fill-opacity', v >= t ? 0.95 : 0.12));
-      a.text.textContent = v ?? '-';
-      a.text.setAttribute('opacity', v >= 150 ? 1 : 0.45);
+    for (const [n, s] of Object.entries(arcs)) {
+      const v = ir[n], d = v == null ? null : irDist(v);
+      if (d == null) {
+        s.gap.setAttribute('d', ''); s.hit.setAttribute('d', '');
+        s.text.textContent = v == null ? '-' : 'clear';
+      } else {
+        const r = BUMPER + Math.min(d, IR_RANGE), c = irCol(d);
+        s.gap.setAttribute('d', ring(BUMPER, r, s.a, s.w)); s.gap.setAttribute('fill', c);
+        s.hit.setAttribute('d', ring(r, r + 0.022, s.a, s.w)); s.hit.setAttribute('fill', c);
+        s.text.textContent = `${Math.round(d * 100)} cm`;
+      }
+      s.text.setAttribute('opacity', d == null ? 0.45 : 1);
     }
   };
   drawHud();
@@ -322,10 +345,12 @@ if (DRIVE) {
     for (const [n, v] of Object.entries(d.ir)) {
       const el = $('ir_' + n);
       if (!el) continue;
-      el.querySelector('b').textContent = v;
-      const f = Math.min(1, Math.sqrt(v / 3000));  // sqrt: small readings still visible, close ones fill the bar
+      const d = irDist(v);  // same estimate as the map: cm to the thing, 'clear' beyond ~30 cm
+      el.querySelector('b').textContent = d == null ? 'clear' : `${Math.round(d * 100)} cm`;
+      el.title = `IR value ${v}`;
+      const f = d == null ? 0 : 1 - Math.min(d, IR_RANGE) / IR_RANGE;  // bar fills as it gets closer
       el.style.setProperty('--f', (f * 100).toFixed(0) + '%');
-      el.style.setProperty('--c', v > 1000 ? '#e53935' : v > 200 ? '#fb8c00' : '#43a047');
+      el.style.setProperty('--c', d == null ? '#43a047' : irCol(d));
     }
     // hazards by side: frame ids like bump_front_left, cliff_side_right; centre / no side = both
     for (const [col, word] of [['irl', 'left'], ['irr', 'right']]) {
@@ -337,7 +362,7 @@ if (DRIVE) {
     $('ngaps').textContent = d.gaps;
   }).catch(() => {});
   let busy = false;  // one sensor request at a time
-  setInterval(() => { if (!busy && !document.hidden) { busy = true; sensors().finally(() => { busy = false; }); } }, 250);
+  setInterval(() => { if (!busy && !document.hidden) { busy = true; sensors().finally(() => { busy = false; }); } }, 100);
 }
 $('clearmap').onclick = () => api('clearmap');
 $('vid').onclick = resetCam;

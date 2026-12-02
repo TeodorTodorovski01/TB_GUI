@@ -50,6 +50,7 @@ RESUME_GAP = 0.18 * RUN_SAVE + 1.0  # m: after a crash the robot may be this far
 RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
 LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
+DMAP_BACK = 0.2  # drive map: robot near the bottom, this part of the map is behind it (index.html BACK: the same)
 DMAP_SPANS = (2.0, 3.0, 4.0, 6.0)  # m across the drive map (zoom buttons); each one is drawn and cached separately
 RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
@@ -698,7 +699,7 @@ class Bot(Node):
         if kind == 'dmap':  # driving map: robot centred, heading up, live LiDAR points, red = too narrow
             s = self.scan
             pts = s and explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X)
-            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else (), pts, self.gaps(), span=span)
+            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else (), pts, self.gaps(), span=span, back=DMAP_BACK)
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         if kind == 'map':
             img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else ())
