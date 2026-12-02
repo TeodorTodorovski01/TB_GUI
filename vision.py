@@ -10,17 +10,26 @@ def crop_box(bgr):
     return bgr[y0:h - y0, x0:w - x0]
 
 
+MIN_S = 60  # pixels below this saturation are grey/white/black: background, glare, shadow - never the target
+
+
 def hsv_range(samples):
-    """samples: list of BGR crops -> list of (lo, hi) HSV ranges. Red wraps hue 0/180, so it can give two."""
-    px = np.concatenate([cv2.cvtColor(s, cv2.COLOR_BGR2HSV).reshape(-1, 3) for s in samples]).astype(int)
-    s_lo, s_hi = np.percentile(px[:, 1], [5, 95])
-    v_lo, v_hi = np.percentile(px[:, 2], [5, 95])
-    # pick the hue frame (raw or shifted by 90) where the hues sit closest together
-    a, b, shift = min(((*np.percentile((px[:, 0] + sh) % 180, [5, 95]), sh) for sh in (0, 90)),
-                      key=lambda t: t[1] - t[0])
-    a, b = int(a - 10 - shift), int(b + 10 - shift)
-    sv_lo = [max(0, int(s_lo - 40)), max(0, int(v_lo - 50))]
-    sv_hi = [min(255, int(s_hi + 40)), min(255, int(v_hi + 50))]
+    """samples: list of BGR box crops -> list of (lo, hi) HSV ranges (red wraps hue 0/180, so maybe two),
+    or None if the box holds no clearly coloured object."""
+    inner = lambda s: s[s.shape[0] // 5:-(s.shape[0] // 5), s.shape[1] // 5:-(s.shape[1] // 5)]  # skip box edges
+    px = np.concatenate([cv2.cvtColor(inner(s), cv2.COLOR_BGR2HSV).reshape(-1, 3) for s in samples]).astype(int)
+    px = px[px[:, 1] >= MIN_S]
+    if len(px) < 0.2 * sum(inner(s).shape[0] * inner(s).shape[1] for s in samples):
+        return None
+    # dominant hue = peak of the circular hue histogram; keep only pixels near it (drops coloured background)
+    hist = np.bincount(px[:, 0], minlength=180)
+    peak = int(np.argmax(np.convolve(np.r_[hist[-5:], hist, hist[:5]], np.ones(11), 'valid')))
+    d = (px[:, 0] - peak + 90) % 180 - 90  # signed hue distance to the peak
+    px, d = px[np.abs(d) <= 15], d[np.abs(d) <= 15]
+    a, b = np.percentile(d, [5, 95])
+    a, b = peak + int(a) - 8, peak + int(b) + 8
+    sv_lo = [max(MIN_S, int(np.percentile(px[:, 1], 5)) - 30), max(30, int(np.percentile(px[:, 2], 5)) - 50)]
+    sv_hi = [255, 255]
     if a < 0:
         hues = [(0, b), (a + 180, 179)]
     elif b > 179:

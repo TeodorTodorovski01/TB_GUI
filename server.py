@@ -59,7 +59,11 @@ class Bot(Node):
         if len(self.samples) >= SHOTS:
             self.samples = []
         self.samples.append(vision.crop_box(self.frame))
-        self.ranges = vision.hsv_range(self.samples)  # live preview after every shot
+        r = vision.hsv_range(self.samples)
+        if r is None:
+            self.samples.pop()
+            return 'no clear colour in the green square - move the object closer so it fills it'
+        self.ranges = r  # live preview after every shot
         if len(self.samples) < SHOTS:
             return f'shot {len(self.samples)}/{SHOTS} taken'
         with open(CALIB, 'w') as f:
