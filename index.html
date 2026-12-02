@@ -34,6 +34,9 @@ button:disabled{opacity:.35;cursor:not-allowed}
 .row{display:flex;gap:6px;margin-top:8px}.row button{flex:1}
 #calpanel{display:none}
 body.calib #calpanel{display:block}
+.speeds{display:grid;grid-template-columns:auto 1fr auto auto;gap:6px;align-items:center;margin-top:8px;font-size:14px}
+.speeds button{padding:6px 14px}
+.speeds output{text-align:right;font-variant-numeric:tabular-nums}
 #tune{margin-top:12px;border-top:1px solid #333;padding-top:8px}
 #tune h3{font-size:14px;margin:4px 0}
 #tune label{display:grid;grid-template-columns:1fr auto;font-size:13px;color:#ccc;margin-top:8px}
@@ -66,13 +69,18 @@ body.calib #calpanel{display:block}
   <div class="card">
     <h2>Drive</h2>
     <div class="pad">
-      <span></span><button data-x="0.1" data-z="0" aria-label="forward">&#8593;</button><span></span>
-      <button data-x="0" data-z="0.5" aria-label="turn left">&#8634;</button>
+      <span></span><button data-x="1" data-z="0" aria-label="forward">&#8593;</button><span></span>
+      <button data-x="0" data-z="1" aria-label="turn left">&#8634;</button>
       <button id="padstop" aria-label="stop">&#9632;</button>
-      <button data-x="0" data-z="-0.5" aria-label="turn right">&#8635;</button>
-      <span></span><button data-x="-0.05" data-z="0" aria-label="back">&#8595;</button><span></span>
+      <button data-x="0" data-z="-1" aria-label="turn right">&#8635;</button>
+      <span></span><button data-x="-0.5" data-z="0" aria-label="back">&#8595;</button><span></span>
     </div>
-    <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.</p>
+    <div class="speeds">
+      <span>Drive</span><output id="lin"></output><button id="lin-" aria-label="slower">&minus;</button><button id="lin+" aria-label="faster">+</button>
+      <span>Turn</span><output id="turn"></output><button id="turn-" aria-label="turn slower">&minus;</button><button id="turn+" aria-label="turn faster">+</button>
+    </div>
+    <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
+      <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
     <div class="row"><button id="vid">Reset video</button></div>
   </div>
@@ -102,10 +110,30 @@ const api = (p, quiet) => fetch('/api/' + p).then(r => r.text()).then(t => quiet
 
 // drive: resend every 100 ms while held (server stops the bot 0.4 s after the last command)
 let timer = null;
+
+// manual speed only (search speed is fixed in server.py); server also clamps to x -0.1..0.3 m/s, z +-1 rad/s
+const LIN = [0.05, 0.3, 0.05], TURN = [0.2, 1.0, 0.1];  // min, max, step
+let spd = {lin: 0.1, turn: 0.5};
+try { spd = {...spd, ...JSON.parse(localStorage.getItem('tb_speed'))}; } catch (e) {}
+const showSpd = () => {
+  $('lin').textContent = spd.lin.toFixed(2) + ' m/s';
+  $('turn').textContent = spd.turn.toFixed(1) + ' rad/s';
+  try { localStorage.setItem('tb_speed', JSON.stringify(spd)); } catch (e) {}
+};
+const bump = (k, [lo, hi, st], dir) => { spd[k] = Math.round(Math.min(hi, Math.max(lo, spd[k] + dir * st)) * 100) / 100; showSpd(); };
+$('lin-').onclick = () => bump('lin', LIN, -1); $('lin+').onclick = () => bump('lin', LIN, 1);
+$('turn-').onclick = () => bump('turn', TURN, -1); $('turn+').onclick = () => bump('turn', TURN, 1);
+document.addEventListener('keydown', e => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input, select, textarea')) return;
+  const k = {w: ['lin', LIN, 1], s: ['lin', LIN, -1], e: ['turn', TURN, 1], q: ['turn', TURN, -1]}[e.key.toLowerCase()];
+  if (k) bump(...k);
+});
+showSpd();
 const halt = () => { clearInterval(timer); timer = null; api('stop'); setTimeout(() => api('stop', true), 150); };  // sent twice in case one is lost
 document.querySelectorAll('button[data-x]').forEach(b => {
-  const p = `drive?x=${b.dataset.x}&z=${b.dataset.z}`;
-  b.onpointerdown = () => { clearInterval(timer); api(p, true); timer = setInterval(() => api(p, true), 100); };
+  // read speed on every resend, so W/S/Q/E take effect while an arrow is held
+  const go = () => api(`drive?x=${(b.dataset.x * spd.lin).toFixed(2)}&z=${(b.dataset.z * spd.turn).toFixed(2)}`, true);
+  b.onpointerdown = () => { clearInterval(timer); go(); timer = setInterval(go, 100); };
   b.onpointerup = b.onpointerleave = b.onpointercancel = () => { if (timer) halt(); };
 });
 // STOP acts on press, not release; Space / Esc also stop; leaving the tab stops a held drive
