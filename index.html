@@ -6,8 +6,13 @@
 body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:760px;margin-inline:auto}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 h1{font-size:20px;margin:0 auto 0 0}
-.badge{padding:4px 10px;border-radius:999px;background:#333;font-size:14px;white-space:nowrap}
-.ok{background:#1e6b3a}.warn{background:#8a6d00}.bad{background:#9b2222}
+.badge{padding:4px 10px;border-radius:999px;background:var(--lvl,#333);font-size:14px;white-space:nowrap}
+.ok{--lvl:#1e6b3a}.warn{--lvl:#8a6d00}.bad{--lvl:#9b2222}
+/* charging: blue around the bolt, sweeping into the battery-level colour */
+.badge.chg{background-image:linear-gradient(90deg,#1e88e5 0%,#1e88e5 15%,var(--lvl,#333) 45%,var(--lvl,#333) 100%);
+  background-size:200% 100%;animation:chg 1.6s ease-in-out infinite alternate}
+@keyframes chg{from{background-position:0% 0}to{background-position:40% 0}}
+@media (prefers-reduced-motion:reduce){.badge.chg{animation:none}}
 #st{background:#1c2a3a;border-left:4px solid #4a90e2;padding:10px 12px;border-radius:6px;margin-bottom:10px;font-size:16px;min-height:42px}
 .views{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .view{position:relative}
@@ -129,8 +134,8 @@ const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' 
 const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   set($('link'), 'online', 'ok');
   set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
-  set($('bat'), 'battery: ' + (i.battery == null ? '?' : i.battery + '%'),
-      i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok');
+  set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%'),
+      (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   $('dock').disabled = i.docked === true;
   $('undock').disabled = i.docked === false;
   if (!timer) say(i.status);

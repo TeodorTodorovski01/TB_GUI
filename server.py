@@ -37,9 +37,9 @@ class Bot(Node):
                                  lambda m: setattr(self, 'frame', self.bridge.imgmsg_to_cv2(m, 'bgr8')), qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data)
         self.docked = self.battery = None  # None until the base reports
+        self.charging = False
         self.create_subscription(DockStatus, '/dock_status', lambda m: setattr(self, 'docked', m.is_docked), qos_profile_sensor_data)
-        self.create_subscription(BatteryState, '/battery_state',
-                                 lambda m: setattr(self, 'battery', round(m.percentage * 100)), qos_profile_sensor_data)
+        self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
         self.samples, self.searching, self.turn = [], False, 1.0
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
@@ -47,6 +47,11 @@ class Bot(Node):
         self.ranges = json.load(open(CALIB)) if os.path.exists(CALIB) else None
         self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
         self.create_timer(0.1, self.search_step)
+
+    def on_battery(self, m):
+        self.battery = round(m.percentage * 100)
+        # Create3 leaves power_supply_status at 0 (unknown); current is negative when discharging, positive when charging
+        self.charging = m.current > 0.05 or m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
 
     def capture(self):
         if self.frame is None:
@@ -164,7 +169,7 @@ class H(BaseHTTPRequestHandler):
             bot.estop(); return self.reply(200, 'STOPPED')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
-            return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'status': bot.status,
+            return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
                                                'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
                                                'searching': bot.searching}), 'application/json')
         if u.path == '/api/capture':
