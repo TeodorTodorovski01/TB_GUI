@@ -43,7 +43,7 @@ bot.save_run(); settle()
 
 # server.py crash mid-search: everything in RAM gone, the robot (odom) is where it was
 bot.map, bot.spots, bot.trail, bot.run, bot.dock_pose, bot.searching = explore.Map(), [], explore.Trail(), None, None, False
-bot.check_runs()
+bot.scan_runs()
 assert bot.run_info == {'name': 'run_001', 'open': True, 'same': True, 'where': 'RAM'}
 bot.start_search()
 assert bot.run.endswith('run_001') and bot.status.startswith('carrying on with run_001'), bot.status
@@ -64,10 +64,12 @@ assert bot.run is None and not runs.is_open(os.path.join(runs.RAM, 'run_001'))
 bot.start_search()
 assert bot.run.endswith('run_002') and bot.mode == 'spin'
 
-# robot far from where the run was saved (base restarted off the dock): no carry-on, a new run
+# robot far from where the run was saved (base restarted off the dock): no search; the user picks (New run)
 bot.save_run(); settle()
-bot.searching, bot.run, bot.dock_pose, bot.pose = False, None, None, (3.0, 0.0, 0.0)
+bot.searching, bot.run, bot.dock_pose, bot.pose = False, None, None, (5.0, 0.0, 0.0)
 bot.start_search()
+assert not bot.searching and 'New run' in bot.status and runs.is_open(os.path.join(runs.RAM, 'run_002')), bot.status
+bot.start_search(new=True)
 assert bot.run.endswith('run_003') and not runs.is_open(os.path.join(runs.RAM, 'run_002'))
 
 # charged: carries on by itself after a 10 s notice, only with the page open; STOP in the notice cancels
@@ -77,14 +79,14 @@ calls = []
 bot.undock_then, bot.undock_c = calls.append, types.SimpleNamespace(server_is_ready=lambda: True)
 bot.run_kind = 'battery'; bot.save_run(); settle()
 bot.searching, bot.run, bot.docked, bot.battery, bot.seen = False, None, True, 85, clock[0]
-bot.check_runs()
+bot.scan_runs(); bot.check_runs()
 assert bot.auto_t == 1010.0 and 'in 10 s' in bot.status and not calls
 clock[0] = 1011.0; bot.seen = clock[0]
-bot.check_runs()
+bot.scan_runs(); bot.check_runs()
 assert len(calls) == 1 and bot.auto_t is None
 calls.clear(); clock[0] = 1020.0; bot.seen = clock[0]
-bot.check_runs(); bot.estop(); settle()  # STOP during the notice
+bot.scan_runs(); bot.check_runs(); bot.estop(); settle()  # STOP during the notice
 clock[0] = 1040.0; bot.seen = clock[0]
-bot.check_runs()
+bot.scan_runs(); bot.check_runs()
 assert not calls and bot.auto_t is None and runs.is_open(os.path.join(runs.RAM, 'run_003'))  # still open for Search
 print('bot runs ok')

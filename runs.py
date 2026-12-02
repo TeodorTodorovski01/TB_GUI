@@ -14,15 +14,19 @@ import numpy as np
 
 USB = os.environ.get('TB_USB', '/mnt/tbusb')  # setup_usb.sh mounts the stick here
 RAM = '/dev/shm/tb_runs'
-_lock = threading.Lock()  # one writer at a time (saves run in a background thread)
+_lock = threading.Lock()  # one state writer at a time (saves run in a background thread)
+_done = {}    # run -> sequence number of the newest snapshot written: an older one that finishes later is skipped
+_ended = set()  # runs ended this session: over at once, even before end.json is on a slow stick
 
 
-def root():
-    """(runs folder, 'USB' | 'RAM')."""
-    if os.path.ismount(USB):
+def root(ram=False):
+    """(runs folder, 'USB' | 'RAM'). ram=True: RAM folder."""
+    if not ram and os.path.ismount(USB):
         p = os.path.join(USB, 'runs')
-        try:
+        try:  # must really take a write: a read-only or full stick still lets makedirs(exist_ok) pass
             os.makedirs(p, exist_ok=True)
+            _write(p, '.probe', b'ok')
+            os.remove(os.path.join(p, '.probe'))
             return p, 'USB'
         except OSError:  # automount with no stick in, read-only, full ...
             pass
@@ -36,7 +40,7 @@ def latest(base):
 
 
 def is_open(run):
-    return bool(run) and not os.path.exists(os.path.join(run, 'end.json'))
+    return bool(run) and run not in _ended and not os.path.exists(os.path.join(run, 'end.json'))
 
 
 def new(base, meta):
@@ -65,13 +69,16 @@ def _write(run, name, data):
     os.replace(p + '.tmp', p)
 
 
-def save(run, state, arrays):
-    """state: JSON-able dict, arrays: name -> numpy array."""
+def save(run, state, arrays, seq=0):
+    """state: JSON-able dict, arrays: name -> numpy array. seq: snapshot number; an older one never overwrites a newer."""
     import io
     b = io.BytesIO()
     np.savez_compressed(b, state=np.array(json.dumps(state)), **arrays)
     with _lock:
+        if seq < _done.get(run, -1):
+            return
         _write(run, 'state.npz', b.getvalue())
+        _done[run] = seq
 
 
 def load(run):
@@ -81,9 +88,16 @@ def load(run):
 
 
 def end(run, reason, found=False):
-    with _lock:
-        _write(run, 'end.json', json.dumps({'reason': reason, 'found': found,
-                                            'ended': time.strftime('%Y-%m-%d %H:%M:%S')}).encode())
+    """Run over: at once for is_open(); end.json written in the background (a slow stick must not hold up STOP)."""
+    _ended.add(run)
+    data = json.dumps({'reason': reason, 'found': found, 'ended': time.strftime('%Y-%m-%d %H:%M:%S')}).encode()
+
+    def write():
+        try:
+            _write(run, 'end.json', data)
+        except OSError:
+            pass  # stick gone: the run still counts as over until server.py restarts
+    threading.Thread(target=write, name='run-save', daemon=True).start()
 
 
 def log(run, line):

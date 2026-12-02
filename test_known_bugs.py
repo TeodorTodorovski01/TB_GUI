@@ -1,5 +1,5 @@
-"""Bugs found by the tester (exp/tester, 2026-12-02). Each check asserts the CORRECT behaviour, so this file fails
-until they are fixed; it is not in .ci/test.sh's default list. Run: .ci/test.sh test_known_bugs.py"""
+"""Bugs found by the tester (exp/tester, 2026-12-02), now regression checks: each asserts the correct behaviour.
+In .ci/test.sh's default list."""
 import errno, json, math, os, socket, tempfile, threading, time, http.client
 from http.server import ThreadingHTTPServer
 import numpy as np

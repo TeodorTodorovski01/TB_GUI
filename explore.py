@@ -128,10 +128,17 @@ class Map:
         back = np.array([[cd, sd, 0], [-sd, cd, 0], [0, 0, 1]]) @ np.array([[1, 0, -new[0]], [0, 1, -new[1]], [0, 0, 1]])
         back = np.array([[1, 0, old[0]], [0, 1, old[1]], [0, 0, 1]]) @ back  # new odom -> old odom
         M = (np.linalg.inv(P) @ back @ P)[:2]  # new cell -> old cell (cols = x, rows = y)
+        F = np.linalg.inv(np.vstack([M, [0, 0, 1]]))[:2]  # old cell -> new cell
         for k, v in vars(self).items():
             if isinstance(v, np.ndarray):
                 w = cv2.warpAffine(v.astype(np.float32), M, (SIZE, SIZE), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
-                setattr(self, k, w.astype(v.dtype))
+                w = w.astype(v.dtype)
+                # the backward warp can skip single cells (chair legs) when turned: also push every set cell forward
+                i, j = np.nonzero(v)
+                c = np.rint(F @ np.vstack([j, i, np.ones_like(i)])).astype(int)  # rows: new col, new row
+                ok = (c[0] >= 0) & (c[0] < SIZE) & (c[1] >= 0) & (c[1] < SIZE)
+                np.maximum.at(w, (c[1][ok], c[0][ok]), v[i[ok], j[ok]])
+                setattr(self, k, w)
         return f
 
     def xy(self, c):
