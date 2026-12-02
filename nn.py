@@ -16,6 +16,7 @@ LABELS = ['', 'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'trai
           'potted plant', 'bed', '', 'dining table', '', '', 'toilet', '', 'tv', 'laptop', 'mouse', 'remote',
           'keyboard', 'cell phone', 'microwave', 'oven', 'toaster', 'sink', 'refrigerator', '', 'book', 'clock',
           'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush']
+COCO80 = [k for k, l in enumerate(LABELS) if l]  # 80-class COCO order (YOLO) -> the ids above
 DEFAULTS = {'min_conf': 0.4, 'match': 0.35, 'stop_size': 6.0}
 LEARN_CONF = 0.2  # calibration accepts weaker detections: the object is known to be in the box
 
@@ -93,3 +94,22 @@ def blobs(bgr, target, dets, cfg):
 def name(target):
     return ' / '.join(LABELS[k] if k < len(LABELS) else str(k) for k in target['cls'])
 
+
+
+# OAK-D on-camera net (setup_oakd_nn.sh: depthai_ros_driver yolo.json = YOLOv4-tiny COCO, 416x416 input). The driver
+# sends the label index as class_id and boxes in NN-input pixels (preview stretched to it, both square).
+CAM_NN_SIZE = 416  # shortcut: from yolo.json's model name; if boxes sit off the object on the robot, check this
+
+
+def from_camera(msg, w, h, conf=LEARN_CONF):
+    """vision_msgs Detection2DArray from the OAK-D -> detect()'s format, boxes scaled to a w x h frame."""
+    sx, sy, out = w / CAM_NN_SIZE, h / CAM_NN_SIZE, []
+    for d in msg.detections:
+        if not d.results or not d.results[0].hypothesis.class_id.isdigit():
+            continue
+        k, s, b = int(d.results[0].hypothesis.class_id), float(d.results[0].hypothesis.score), d.bbox
+        if k < len(COCO80) and s >= conf:
+            c = b.center.position
+            out.append((COCO80[k], s, (int((c.x - b.size_x / 2) * sx), int((c.y - b.size_y / 2) * sy),
+                                       int(b.size_x * sx), int(b.size_y * sy))))
+    return out

@@ -19,6 +19,11 @@ from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionV
 import vision
 import explore
 import nn
+try:  # OAK-D on-camera detections (setup_oakd_nn.sh); without vision_msgs NN mode just stays on the CPU
+    from vision_msgs.msg import Detection2DArray
+except ImportError:
+    Detection2DArray = None
+CAM_NN_TOPIC = '/oakd/nn/detections'
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
@@ -98,6 +103,9 @@ class Bot(Node):
         self.nnt = c.get('nn')  # neural-net target: {'cls', 'hist', 'cfg'}, None = not calibrated
         self.names = c.get('names', {})  # mode -> name of the loaded saved target (None = unsaved calibration)
         self.nnb = (0.0, [], [])  # latest NN result: (time, blobs like vision.blobs, raw detections)
+        self.camnn = (0.0, None)  # latest OAK-D on-camera detections: (time, Detection2DArray)
+        if Detection2DArray:
+            self.create_subscription(Detection2DArray, CAM_NN_TOPIC, lambda m: setattr(self, 'camnn', (time.monotonic(), m)), 10)
         self.status = 'calibrated - press Search' if self.calibrated else 'not calibrated - press Calibrate'
         threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
@@ -243,21 +251,38 @@ class Bot(Node):
         left = (self.ah_full - self.ah) if self.amps > 0 else self.ah
         return round(self.amps * self.volts, 1), max(0, round(left / abs(self.amps) * 60))
 
+    @property
+    def nn_src(self):
+        """'camera' while the OAK-D's own chip sends detections (setup_oakd_nn.sh), else 'cpu'."""
+        t, m = self.camnn
+        return 'camera' if m is not None and time.monotonic() - t < 1.0 else 'cpu'
+
+    def cam_dets(self, f):
+        """The OAK-D's latest detections for frame f, None when it sends none (not set up / stale)."""
+        return nn.from_camera(self.camnn[1], f.shape[1], f.shape[0]) if self.nn_src == 'camera' else None
+
     def nn_loop(self):
-        """Neural net on the newest frame: flat out (~3/s) while searching, 1/s while someone only watches the camera
+        """Neural net on the newest frame. On the OAK-D's chip when it sends detections (free for the Pi: every new
+        result is used); else on the CPU: flat out (~3/s) while searching, 1/s while someone only watches the camera
         view, not at all otherwise (it's the most CPU-hungry part: ~1 core while running)."""
+        done = None
         while True:
             f, t0 = self.frame, time.monotonic()
             if self.det_mode != 'nn' or f is None or not (self.searching or t0 - self.view_seen < 2):
                 time.sleep(0.2)
                 continue
+            cam = self.camnn[1]
             try:
-                dets, t = nn.detect(f), self.nnt
+                dets = self.cam_dets(f)
+                if dets is not None and cam is done:
+                    time.sleep(0.05)  # camera result already used: wait for the next one
+                    continue
+                done, dets, t = cam, nn.detect(f) if dets is None else dets, self.nnt
                 self.nnb = (time.monotonic(), nn.blobs(f, t, dets, t['cfg']) if t else [], dets)
             except Exception as e:  # keep the thread alive; search sees no target
                 self.get_logger().error(f'nn: {e}')
                 time.sleep(1.0)
-            if not self.searching:
+            if not self.searching and self.nn_src == 'cpu':
                 time.sleep(max(0.0, 1.0 - (time.monotonic() - t0)))
 
     @property
@@ -295,7 +320,8 @@ class Bot(Node):
     def capture_nn(self):
         f = self.frame
         self.samples.append(f)
-        self.sdets.append(nn.detect(f))
+        d = self.cam_dets(f)  # calibrate with the same net the search will use
+        self.sdets.append(nn.detect(f) if d is None else d)
         t = nn.learn(self.samples, self.sdets)
         if isinstance(t, str):
             self.samples.pop(), self.sdets.pop()
@@ -778,7 +804,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
                                                'watts': watts, 'eta_min': eta,
                                                'shots': len(bot.samples), 'calibrated': bot.calibrated,
-                                               'mode': bot.det_mode, 'name': bot.names.get(bot.det_mode), 'nn_ok': nn.ok,
+                                               'mode': bot.det_mode, 'name': bot.names.get(bot.det_mode), 'nn_ok': nn.ok, 'nn_src': bot.nn_src,
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},

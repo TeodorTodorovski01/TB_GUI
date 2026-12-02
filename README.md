@@ -52,6 +52,27 @@ until recalibrated.
   (e.g. sports ball / orange) and its colour mix, so it picks your object over others of the same kind.
   Only finds things COCO knows, and needs the object reasonably big in the 250 px preview.
 
+### Neural net on the camera chip (OAK-D Myriad X)
+
+`setup_oakd_nn.sh` (on the robot) turns on depthai_ros_driver's on-camera detector: YOLOv4-tiny COCO
+(`camera.i_nn_type: rgb`, `nn.i_nn_config_path: depthai_ros_driver/yolo`; the blob comes from the
+`depthai_examples` package). It publishes `vision_msgs/Detection2DArray` on `/oakd/nn/detections` (class_id =
+COCO-80 index, boxes in 416x416 NN pixels; `nn.from_camera` maps both to the CPU net's ids and the 250 px preview).
+NN mode then uses those (no Pi CPU) whenever they are fresh (< 1 s), calibration too; otherwise it falls back to the
+CPU net by itself. The page's light line says which: *neural net on the camera chip / the Pi CPU*.
+
+```
+./setup_oakd_nn.sh               # dry run: checks the model is there, shows the yaml change
+sudo ./setup_oakd_nn.sh --apply  # backup (oakd_pro.yaml.before-nn), write, restart turtlebot4, check the topic
+sudo ./setup_oakd_nn.sh --revert # back to the backup
+```
+
+Check on the robot after `--apply` (written from the driver's source, not tried yet):
+- `/oakd/nn/detections` publishes (else `ros2 topic list | grep nn` for the real name -> `CAM_NN_TOPIC` in server.py)
+- a box on the camera view sits on the object (else the box scale is off -> `nn.CAM_NN_SIZE`)
+- preview still ~15/s, `/odom` comes back after the restart
+- saved NN targets learned with the CPU net may need recalibrating (YOLO may name the object differently)
+
 Name a calibration and *Save* it: it goes into the Colour or Neural-net table (`targets.json` on the robot);
 *Load* makes it active again, no recalibration. The active target (either mode) is kept in `colors.json`.
 
@@ -150,5 +171,5 @@ gone until `sudo systemctl restart turtlebot4`. The camera stays powered; nobody
 ## Tests (run on the robot, they need OpenCV / ROS)
 
 ```
-python3 test_vision.py && python3 test_nn.py && python3 test_explore.py && python3 test_search_sim.py
+python3 test_vision.py && python3 test_nn.py && python3 test_nn_camera.py && python3 test_explore.py && python3 test_search_sim.py
 ```

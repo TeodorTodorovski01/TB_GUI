@@ -378,7 +378,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('tsave').disabled = !i.calibrated || i.searching;
   const L = i.light, g = L.gain;
   $('light').textContent = `Light: brightness ${L.bright}` + (L.ref && mode === 'color' ? ` (calibrated at ${Math.round(L.ref)}, thresholds \u00d7${L.k})` : '') +
-    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}`;
+    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 neural net on ${i.nn_src === 'camera' ? 'the camera chip' : 'the Pi CPU'}` : '');
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
   $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :
