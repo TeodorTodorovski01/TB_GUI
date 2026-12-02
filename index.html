@@ -60,7 +60,7 @@ body.calib #calpanel{display:block}
       <button data-x="0" data-z="-0.5" aria-label="turn right">&#8635;</button>
       <span></span><button data-x="-0.05" data-z="0" aria-label="back">&#8595;</button><span></span>
     </div>
-    <p class="hint">Hold an arrow to drive. Release to stop.</p>
+    <p class="hint">Hold an arrow to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
     <div class="row"><button id="vid">Reset video</button></div>
   </div>
@@ -86,18 +86,24 @@ const api = (p, quiet) => fetch('/api/' + p).then(r => r.text()).then(t => quiet
 
 // drive: resend every 100 ms while held (server stops the bot 0.4 s after the last command)
 let timer = null;
-const halt = () => { clearInterval(timer); timer = null; api('stop'); };
+const halt = () => { clearInterval(timer); timer = null; api('stop'); setTimeout(() => api('stop', true), 150); };  // sent twice in case one is lost
 document.querySelectorAll('button[data-x]').forEach(b => {
   const p = `drive?x=${b.dataset.x}&z=${b.dataset.z}`;
   b.onpointerdown = () => { clearInterval(timer); api(p, true); timer = setInterval(() => api(p, true), 100); };
   b.onpointerup = b.onpointerleave = b.onpointercancel = () => { if (timer) halt(); };
 });
-$('stop').onclick = $('padstop').onclick = halt;
+// STOP acts on press, not release; Space / Esc also stop; leaving the tab stops a held drive
+$('stop').onpointerdown = $('padstop').onpointerdown = halt;
+document.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Escape') { e.preventDefault(); halt(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && timer) halt(); });
+window.addEventListener('blur', () => { if (timer) halt(); });
 $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
 
 // views: camera + red box on the target, and the black/white mask (both from server.py)
-const resetCam = () => { $('cam').src = '/api/stream?k=view&t=' + Date.now(); $('mask').src = '/api/stream?k=mask&t=' + Date.now(); };
+// streams come from port 8002 so they never use up the browser's connections to 8000 (STOP)
+const stream = k => `http://${location.hostname}:8002/api/stream?k=${k}&t=${Date.now()}`;
+const resetCam = () => { $('cam').src = stream('view'); $('mask').src = stream('mask'); };
 $('vid').onclick = resetCam;
 resetCam();
 

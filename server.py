@@ -41,6 +41,9 @@ class Bot(Node):
         self.create_subscription(BatteryState, '/battery_state',
                                  lambda m: setattr(self, 'battery', round(m.percentage * 100)), qos_profile_sensor_data)
         self.samples, self.searching, self.turn = [], False, 1.0
+        self.lock = threading.Lock()  # STOP and the search step never interleave
+        self.stop_until = self.seen = 0.0
+        self.goals = []  # dock/undock goals, cancelled by STOP
         self.ranges = json.load(open(CALIB)) if os.path.exists(CALIB) else None
         self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
         self.create_timer(0.1, self.search_step)
@@ -83,9 +86,24 @@ class Bot(Node):
         self.searching, self.status = False, msg
         self.drive(0.0, 0.0)
 
+    def estop(self):
+        """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s."""
+        with self.lock:
+            self.searching, self.status = False, 'STOPPED'
+            self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
+            for g in self.goals:
+                g.cancel_goal_async()
+            self.goals = []
+            self.drive(0.0, 0.0)
+
     def search_step(self):
-        if not self.searching:
-            return
+        with self.lock:
+            if self.searching:
+                self._search_step()
+
+    def _search_step(self):
+        if time.monotonic() - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
+            return self.stop_search('connection lost - stopped')
         if self.frame is None or self.scan is None:
             return self.stop_search('no camera/LiDAR data')
         hit = vision.detect(self.frame, self.ranges)
@@ -115,7 +133,7 @@ class Bot(Node):
     def act(self, client, goal):
         if not client.wait_for_server(timeout_sec=1.0):
             return False
-        client.send_goal_async(goal)
+        client.send_goal_async(goal).add_done_callback(lambda f: self.goals.append(f.result()))
         return True
 
 bot = None
@@ -137,10 +155,15 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/drive':
             x = clamp(float(q.get('x', ['0'])[0]), -0.1, 0.3)
             z = clamp(float(q.get('z', ['0'])[0]), -1.0, 1.0)
-            bot.searching = False; bot.drive(x, z); return self.reply(200, 'ok')
+            if time.monotonic() < bot.stop_until:
+                return self.reply(200, 'stopped')
+            with bot.lock:
+                bot.searching = False; bot.drive(x, z)
+            return self.reply(200, 'ok')
         if u.path == '/api/stop':
-            bot.stop_search('stopped'); return self.reply(200, 'ok')
+            bot.estop(); return self.reply(200, 'STOPPED')
         if u.path == '/api/info':
+            bot.seen = time.monotonic()
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'status': bot.status,
                                                'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
                                                'searching': bot.searching}), 'application/json')
@@ -151,6 +174,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/search':
             if not bot.ranges:
                 return self.reply(409, 'calibrate first')
+            if bot.docked:
+                return self.reply(409, 'undock first')
             bot.searching, bot.status = True, 'searching...'; return self.reply(200, bot.status)
         if u.path == '/api/stream':  # MJPEG, ~10 fps, until the browser closes it
             kind = q.get('k', ['view'])[0]
@@ -174,4 +199,6 @@ class H(BaseHTTPRequestHandler):
 rclpy.init()
 bot = Bot()
 threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
+# video streams on 8002: browsers allow ~6 connections per host:port, streams must not starve STOP on 8000
+threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8002), H).serve_forever, daemon=True).start()
 ThreadingHTTPServer(('0.0.0.0', 8000), H).serve_forever()
