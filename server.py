@@ -15,7 +15,7 @@ from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
 from irobot_create_msgs.action import Undock, Dock
 # hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
-from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector
+from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector, IrOpcode
 import vision
 import explore
 import nn
@@ -99,6 +99,11 @@ class Bot(Node):
         self.amps = self.volts = self.ah = self.ah_full = self.bat_t = None  # smoothed current, charge (Ah) for the ETA
         self.charging = False
         self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
+        # dock IR beacon (only published while one is heard, so always on): code -> (time, sensor); omni = somewhere
+        # in the dock's beam, front = the dock is straight ahead
+        self.beacon, self.seek, self.seek_t, self.dock_vis, self.deaf_until = {}, False, 0.0, False, 0.0
+        self.create_subscription(IrOpcode, '/ir_opcode', lambda m: self.beacon.__setitem__((m.opcode, m.sensor), time.monotonic()),
+                                 qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
         # 7 front IR proximity sensors (needs ir_intensity enabled in republisher.yaml): 59 msgs/s cost ~18 % of a
@@ -215,14 +220,18 @@ class Bot(Node):
     def target_id(self):
         """What the search looks for: a run only carries on for the same target."""
         m, n = self.det_mode, self.names.get(self.det_mode)
+        if self.seek:
+            return 'home:dock'
         if n:
             return f'{m}:{n}'
         return f'{m}:' + (json.dumps((self.nnt or {}).get('cls')) if m == 'nn' else f"{(self.cfg or {}).get('h_from')}-{(self.cfg or {}).get('h_to')}")
 
-    def start_search(self, new=False):
-        """Search button: carry on with the newest run if it isn't over and looks for the same target, else run N+1."""
-        if self.searching and self.run:
+    def start_search(self, new=False, seek=False):
+        """Search button: carry on with the newest run if it isn't over and looks for the same target, else run N+1.
+        seek: Find dock - the same coverage search, the dock's IR beacon is the target (no camera, no calibration)."""
+        if self.searching and self.run and self.seek == seek:
             return  # pressed again (double click, 2nd tab): keep going
+        self.seek = seek
         base, where = runs.root()
         last = runs.latest(base)
         msg = None
@@ -242,7 +251,7 @@ class Bot(Node):
         if msg is None:
             self.mode, self.spots = 'spin', []
             self.map.seen[:] = False  # new search: nothing checked yet
-            meta = {'target': self.target_id(), 'mode': self.det_mode, 'name': self.names.get(self.det_mode)}
+            meta = {'target': self.target_id(), 'mode': 'dock' if seek else self.det_mode, 'name': self.names.get(self.det_mode)}
             try:
                 self.run = runs.new(base, meta)
             except OSError as e:  # stick failed after root() checked it: RAM
@@ -438,7 +447,7 @@ class Bot(Node):
                 self.save_run()
             self.trail, self.route = explore.Trail(), []
             self.active_t = 0.0
-        self.docked = m.is_docked
+        self.docked, self.dock_vis = m.is_docked, m.dock_visible
 
     def start_return(self, msg):
         """Head home crumb by crumb (on the ROS thread). False if there is no trail."""
@@ -528,7 +537,7 @@ class Bot(Node):
         done = None
         while True:
             f, t0 = self.frame, time.monotonic()
-            if self.det_mode != 'nn' or f is None or not (self.searching or t0 - self.view_seen < 2):
+            if self.det_mode != 'nn' or f is None or not (self.searching and not self.seek or t0 - self.view_seen < 2):
                 time.sleep(0.2)
                 continue
             cam = self.camnn[1]
@@ -726,10 +735,18 @@ class Bot(Node):
                 col, t = ((0, 0, 255), 2) if ok and best else ((0, 165, 255), 1) if ok else ((160, 160, 160), 1)
                 best = best and not ok
                 cv2.rectangle(img, (x, y), (x + w, y + h), col, t)
+        if self.heard():
+            img[-10:] = (110, 30, 0)  # dark blue band at the bottom: dock IR beacon heard
         return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
 
+    def heard(self, sensor=None, codes=None, within=0.6):
+        """Dock beacon heard in the last `within` s (by `sensor`, one of `codes`)."""
+        now = time.monotonic()
+        return any(now - t < within and (sensor is None or k[1] == sensor) and (codes is None or k[0] in codes)
+                   for k, t in list(self.beacon.items()))
+
     def stop_search(self, msg):
-        self.searching, self.returning, self.status = False, False, msg
+        self.searching, self.returning, self.status, self.seek = False, False, msg, False
         self.drive(0.0, 0.0)
         if self.run:  # stopped by itself (lifted, stuck, no data ...): the run stays open, Search carries on
             self.run_kind = 'stopped'
@@ -739,7 +756,7 @@ class Bot(Node):
         """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s.
         active: was it searching / returning (the web thread already cleared the flags, see do_GET)."""
         active = (self.searching or self.returning) if active is None else active
-        self.searching, self.returning, self.status = False, False, 'STOPPED'
+        self.searching, self.returning, self.status, self.seek = False, False, 'STOPPED', False
         self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
         self.drive(0.0, 0.0)
         for g in self.goals:
@@ -900,11 +917,15 @@ class Bot(Node):
         now = time.monotonic()
         if self.link_lost(now):
             return
-        if self.frame is None or self.scan is None or self.pose is None:
+        if (self.frame is None and not self.seek) or self.scan is None or self.pose is None:
             if now - self.search_t < 15.0:  # just woke up: LiDAR spinning up, first frames on the way
                 self.status = 'searching: waiting for camera / LiDAR / odometry'
                 return
             return self.stop_search('no camera/LiDAR/odometry data')
+        if self.battery is not None and self.battery < 15 and self.seek:  # breadcrumbs lead to the dock too: run over
+            self.end_run('battery low - went home by the breadcrumbs')
+            self.seek = False
+            return self.start_return('battery low - returning to dock by the breadcrumbs') or self.stop_search('battery low - stopped')
         if self.battery is not None and self.battery < 15:
             if self.start_return(f'battery low - returning to dock, carries on at {RESUME_AT} %'):
                 self.run_kind = 'battery'
@@ -914,7 +935,9 @@ class Bot(Node):
             if now < self.until:
                 return self.drive(-0.05, 0.0)
             self.mode = 'plan'
-        self.map.see(self.pose, HFOV)  # this frame's view counts as checked
+        self.map.see(self.pose, HFOV)  # this frame's view counts as checked (seek: shortcut, beam ~ camera reach)
+        if self.seek:
+            return self.seek_step(now)
         hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
         if hit is None:
             return self.explore_step(now)
@@ -928,6 +951,60 @@ class Bot(Node):
         x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
         self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
         self.drive(x, clamp(-1.2 * err, -0.8, 0.8))
+
+    def seek_step(self, now):
+        """Find dock: explore until the omni IR receiver hears the dock's beam, turn until the front receiver hears it
+        (= dock straight ahead), plan a route on the map to just before the first wall along that line (the dock, or
+        the wall it stands at) and drive it (go_to: around what the LiDAR/IR see), re-aiming every 2 s while the
+        front receiver hears it. Close (force field, or the base reports the dock visible) and facing it: the
+        Create3 Dock action takes over. Beam lost 8 s, 20 s of turning, or 15 s without progress: explore on."""
+        x, y, yaw = self.pose
+        front = self.heard(IrOpcode.SENSOR_DIRECTIONAL_FRONT)
+        close = self.heard(codes={IrOpcode.CODE_IR_FORCE_FIELD, IrOpcode.CODE_IR_BUOY_GREEN + 1,
+                                  IrOpcode.CODE_IR_BUOY_RED + 1, IrOpcode.CODE_IR_BUOY_BOTH + 1})  # +1 = with force field
+        if front and (close or self.dock_vis):
+            self.drive(0.0, 0.0)
+            ok = self.act(self.dock_c, Dock.Goal())
+            self.end_run('found the dock', True)
+            self.searching, self.seek = False, False
+            self.status = 'dock found - docking...' if ok else 'dock found, but the dock action is not available'
+            return
+        homing = self.mode in ('beam', 'aim')
+        if now < self.deaf_until or not self.heard(within=8.0 if homing else 0.6):
+            if homing:
+                self.mode, self.path = 'plan', []
+            return self.explore_step(now)
+        if not homing:
+            self.mode, self.seek_t, self.path, self.prog = 'beam', now, [], (now, (x, y))
+        if front:
+            self.seek_t = now
+            if self.mode != 'aim' or now > self.replan_t:
+                walls, t = self.map.walls(), 0.3
+                while t < 2.5 and (c := self.map.cell(x + t * math.cos(yaw), y + t * math.sin(yaw))) and not walls[c]:
+                    t += 0.05
+                t = max(0.0, t - 0.45)  # stop short: Dock works from up to ~1.5 m
+                p = self.map.route_to(self.pose, (x + t * math.cos(yaw), y + t * math.sin(yaw)))
+                if p:
+                    self.path, self.mode, self.replan_t = p, 'aim', now + 2.0
+        if math.dist((x, y), self.prog[1]) > 0.3:
+            self.prog = (now, (x, y))
+        elif now - self.prog[0] > 15.0:  # going nowhere (beam through a gap it can't drive): look elsewhere for 30 s
+            self.deaf_until, self.mode, self.path = now + 30.0, 'plan', []
+            return self.explore_step(now)
+        if self.mode == 'aim' and self.path:
+            while len(self.path) > 1 and math.dist(self.path[0], (x, y)) < 0.3:
+                self.path.pop(0)
+            r = self.go_to(*self.path[0], SEARCH_V, 0.2)
+            if r == 'arrived':
+                self.path.pop(0)
+            self.status = 'dock beam ahead - driving to it' + (' (way blocked)' if r == 'blocked' else '')
+            return
+        self.mode = 'beam'  # route done or none: turn until the front receiver hears it again
+        if now - self.seek_t > 20.0:
+            self.deaf_until, self.mode = now + 30.0, 'plan'
+            return self.explore_step(now)
+        self.status = 'dock beam heard - turning to find it'
+        return self.drive(0.0, 0.4 * self.turn)
 
     def explore_step(self, now):
         """Coverage search: spin 360 at a spot (the camera checks all around), then plan a path to the reachable
@@ -1057,7 +1134,7 @@ for _k, (_t, _sc, _y) in enumerate((('STANDBY', 0.9, 110), ('LiDAR off, camera i
 STANDBY_JPG = cv2.imencode('.jpg', _img)[1].tobytes()  # shown instead of the camera while in standby
 
 # page actions that count as using the robot: they wake it from standby / keep it awake. Just watching doesn't
-WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/home', '/api/undock', '/api/dock',
+WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/seek', '/api/home', '/api/undock', '/api/dock',
          '/api/mode', '/api/target', '/api/set'}
 
 # answered on the web thread: they only read (pictures are drawn there so the ROS thread never waits for JPEG work)
@@ -1149,7 +1226,7 @@ class H(BaseHTTPRequestHandler):
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
-                                               'searching': bot.searching, 'returning': bot.returning, 'standby': bot.standby,
+                                               'searching': bot.searching, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
                                                'bat': bot.battery_health()}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
@@ -1221,6 +1298,13 @@ class H(BaseHTTPRequestHandler):
             if bot.pose is None:
                 return self.reply(409, 'no odometry yet')
             bot.start_search(new=q.get('new') == ['1'])  # ?new=1: don't carry on with the open run
+            return self.reply(200, bot.status)
+        if u.path == '/api/seek':  # Find dock: search for the dock's IR beacon
+            if bot.docked:
+                return self.reply(409, 'already docked')
+            if bot.pose is None:
+                return self.reply(409, 'no odometry yet')
+            bot.start_search(new=True, seek=True)
             return self.reply(200, bot.status)
         if u.path == '/api/home':
             if bot.docked:

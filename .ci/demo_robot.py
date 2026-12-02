@@ -10,19 +10,21 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
 from irobot_create_msgs.action import Undock, Dock
-from irobot_create_msgs.msg import DockStatus, IrIntensityVector, IrIntensity
+from irobot_create_msgs.msg import DockStatus, IrIntensityVector, IrIntensity, IrOpcode
 
 W = 3.0  # room -3..3 m; a table, a box, a doorway 30 cm wide (too narrow: red line) and a wide one
 SEGS = [((-W, -W), (W, -W)), ((W, -W), (W, W)), ((W, W), (-W, W)), ((-W, W), (-W, -W)),
         ((1.0, -1.6), (1.6, -1.6)), ((1.6, -1.6), (1.6, -1.0)), ((1.6, -1.0), (1.0, -1.0)), ((1.0, -1.0), (1.0, -1.6)),
         ((-3.0, 1.5), (-1.3, 1.5)), ((-1.0, 1.5), (0.2, 1.5)), ((0.9, 1.5), (3.0, 1.5)),
-        ((-1.8, -1.2), (-1.4, -1.2)), ((-1.4, -1.2), (-1.4, -2.0))]
+        ((-1.8, -1.2), (-1.4, -1.2)), ((-1.4, -1.2), (-1.4, -2.0)),
+        ((-0.2, -0.13), (-0.2, 0.13)), ((-0.2, 0.13), (-0.34, 0.13)), ((-0.34, 0.13), (-0.34, -0.13)), ((-0.34, -0.13), (-0.2, -0.13))]
+DOCK, NDOCK = (-0.2, 0.0), 4  # charging dock: front face at x = -0.2, IR beam pointing +x; docked robot at (0, 0) facing it
 BALL, BALL_R, BALL_Z = (1.2, 0.0), 0.08, 0.244  # orange ball on a stool, at camera height, right in front at start:
 # it fills the green calibration square; the LiDAR sees it too (octagon below)
 SEGS += [((BALL[0] + BALL_R * math.cos(k * math.pi / 4), BALL[1] + BALL_R * math.sin(k * math.pi / 4)),
           (BALL[0] + BALL_R * math.cos((k + 1) * math.pi / 4), BALL[1] + BALL_R * math.sin((k + 1) * math.pi / 4))) for k in range(8)]
 TALL = {0, 1, 2, 3, 8, 9, 10}  # room walls + the wall with the doorways go above the picture; furniture is 45 cm
-COLS = [(170, 175, 180)] * 4 + [(60, 90, 140)] * 4 + [(165, 170, 175)] * 3 + [(40, 60, 90)] * 2 + [(0, 120, 255)] * 8
+COLS = [(170, 175, 180)] * 4 + [(60, 90, 140)] * 4 + [(165, 170, 175)] * 3 + [(40, 60, 90)] * 2 + [(35, 35, 35)] * 4 + [(0, 120, 255)] * 8
 IR_A = 10.9  # IR value = IR_A / (d + 0.02)^2, d = m from the bumper: ~150 at 25 cm, ~900 at 9 cm, ~1700 at 6 cm
 IR = {'side_left': 1.14, 'left': 0.66, 'front_left': 0.35, 'front_center_left': 0.05,
       'front_center_right': -0.24, 'front_right': -0.59, 'right': -1.14}
@@ -51,10 +53,11 @@ class Demo(Node):
         s.dock = s.create_publisher(DockStatus, '/dock_status', 10); s.bat = s.create_publisher(BatteryState, '/battery_state', 10)
         s.img = s.create_publisher(Image, '/oakd/rgb/preview/image_raw', 10)
         s.ir = s.create_publisher(IrIntensityVector, '/ir_intensity', 10)
+        s.op = s.create_publisher(IrOpcode, '/ir_opcode', 10); s.vis = False
         s.create_service(Empty, '/start_motor', lambda q, r: r); s.create_service(Empty, '/stop_motor', lambda q, r: r)
         s.g = Node('demo_actions'); ActionServer(s.g, Undock, '/undock', s.undock); ActionServer(s.g, Dock, '/dock', s.do_dock)
         s.t = time.monotonic()
-        for dt, f in ((0.05, s.pub_odom), (0.125, s.pub_scan), (0.2, s.pub_dock), (1.0, s.pub_bat), (0.066, s.pub_img), (0.017, s.pub_ir)):
+        for dt, f in ((0.05, s.pub_odom), (0.125, s.pub_scan), (0.2, s.pub_dock), (1.0, s.pub_bat), (0.066, s.pub_img), (0.017, s.pub_ir), (0.1, s.pub_beacon)):
             s.create_timer(dt, f)
 
     def on_cmd(s, m):
@@ -88,8 +91,35 @@ class Demo(Node):
                                           value=int(min(3500, v * np.random.uniform(0.95, 1.05)) + np.random.randint(0, 8))))
         s.ir.publish(m)
 
+    def beam(s):
+        """Dock IR as the robot hears it: (code or None, front receiver hears it, distance). Beam +-60 deg, 2.5 m,
+        blocked by walls/furniture; red buoy right half, green left half, both near the centre line; force field
+        (+1, or 161 alone) within 0.6 m."""
+        rx, ry = s.x - DOCK[0], s.y - DOCK[1]
+        d, a = math.hypot(rx, ry), math.atan2(ry, rx)
+        if s.docked or d > 2.5 or abs(a) > math.pi / 2:
+            return None, False, d
+        to = math.atan2(-ry, -rx)
+        if float(cast(s.x, s.y, np.array([to]), segs=SEGS[:-8 - NDOCK] + SEGS[-8:])[0]) < d - 0.05:
+            return None, False, d  # something between the robot and the dock
+        ff = d < 0.6
+        if abs(a) > math.radians(60):
+            return (IrOpcode.CODE_IR_FORCE_FIELD if ff else None), False, d
+        red, green = a < math.radians(12), a > -math.radians(12)
+        code = IrOpcode.CODE_IR_BUOY_BOTH if red and green else IrOpcode.CODE_IR_BUOY_RED if red else IrOpcode.CODE_IR_BUOY_GREEN
+        front = abs(math.atan2(math.sin(to - s.th), math.cos(to - s.th))) < math.radians(12)
+        return code + ff, front, d
+
+    def pub_beacon(s):
+        code, front, d = s.beam()
+        s.vis = bool(code) and front and d < 1.2
+        if code:
+            s.op.publish(IrOpcode(opcode=code, sensor=IrOpcode.SENSOR_OMNI))
+            if front:
+                s.op.publish(IrOpcode(opcode=code, sensor=IrOpcode.SENSOR_DIRECTIONAL_FRONT))
+
     def pub_dock(s):
-        s.dock.publish(DockStatus(is_docked=s.docked))
+        s.dock.publish(DockStatus(is_docked=s.docked, dock_visible=s.vis))
 
     def pub_bat(s):
         s.pct = min(1.0, s.pct + 0.0005) if s.docked else max(0.05, s.pct - 0.0001)
@@ -136,10 +166,18 @@ class Demo(Node):
         s.img.publish(Image(height=250, width=250, encoding='bgr8', step=750, data=img.tobytes()))
 
     def undock(s, gh):
-        time.sleep(1.0); s.docked = False; s.x, s.y, s.th = 0.4, 0.0, 0.0; gh.succeed(); return Undock.Result()
+        time.sleep(1.0); s.docked = False; s.x, s.y, s.th = 0.4, 0.0, 0.0; gh.succeed(); return Undock.Result(is_docked=False)
 
     def do_dock(s, gh):
-        time.sleep(1.0); s.docked = True; s.x = s.y = s.th = 0.0; gh.succeed(); return Dock.Result()
+        """Like the Create3: only from in front of the dock, within ~1.5 m with the beam in sight; drives in over ~3 s."""
+        code, _, d = s.beam()
+        if not code or d > 1.5:
+            gh.abort(); return Dock.Result()
+        x0, y0, t0 = s.x, s.y, s.th
+        t1 = t0 + math.atan2(math.sin(math.pi - t0), math.cos(math.pi - t0))  # end facing the dock
+        for k in range(1, 61):
+            f = k / 60; s.x, s.y, s.th = x0 * (1 - f), y0 * (1 - f), t0 + (t1 - t0) * f; time.sleep(0.05)
+        s.docked = True; gh.succeed(); return Dock.Result(is_docked=True)
 
 
 rclpy.init(); n = Demo()

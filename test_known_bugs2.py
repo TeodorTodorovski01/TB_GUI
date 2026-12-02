@@ -49,10 +49,10 @@ def _():
     bot.spots = [to(A, (1.5, 1.0, 0))[:2]]
     bot.run_kind = 'battery'; bot.save_run(); settle()           # went home for a charge
     bot.searching, bot.returning = False, False                   # docked (Dock action done), run stays open
-    bot.on_dock(types.SimpleNamespace(is_docked=True))
-    bot.on_dock(types.SimpleNamespace(is_docked=True))
+    bot.on_dock(types.SimpleNamespace(is_docked=True, dock_visible=False))
+    bot.on_dock(types.SimpleNamespace(is_docked=True, dock_visible=False))
     bot.pose, bot.pose_t = to(B, (0.0, 0.0, 0.0)), time.monotonic()  # frame moved while charging, fresh odom
-    bot.on_dock(types.SimpleNamespace(is_docked=False))          # undocked: dock pose in frame B
+    bot.on_dock(types.SimpleNamespace(is_docked=False, dock_visible=False))          # undocked: dock pose in frame B
     assert np.allclose(bot.dock_pose, to(B, (0, 0, 0))), bot.dock_pose
     bot.start_search(); settle()
     assert bot.status.startswith('carrying on'), bot.status

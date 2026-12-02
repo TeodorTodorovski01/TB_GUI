@@ -122,7 +122,8 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
     <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot near the bottom facing up"><svg id="hud" aria-hidden="true"></svg>
       <div id="zoom"></div></div>
     <div class="row drow"><button data-for="undock">Undock</button><button data-for="dock">Dock</button>
-      <button data-for="home">&#8962; Return to dock</button><button data-for="clearmap">Clear map</button></div>
+      <button data-for="home">&#8962; Return to dock</button><button data-for="seek">Find dock (IR)</button>
+      <button data-for="clearmap">Clear map</button></div>
     <p class="dnote">Drive with the keyboard: hold <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = STOP,
       <b>W</b>/<b>S</b> drive speed, <b>E</b>/<b>Q</b> turn speed (<span id="dspd"></span>).</p>
     <p class="dnote">Map: robot to scale near the bottom facing up (a fifth of the map is behind it), IR sensors to scale: faint = what each one can see (30 cm),
@@ -155,7 +156,9 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
     <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
       <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
-    <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button></div>
+    <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button>
+      <button id="seek" title="Search the room for the dock's IR beacon (like Search, no camera needed), drive to it and dock.
+The camera picture gets a dark blue band at the bottom while the beacon is heard.">Find dock (IR)</button></div>
     <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
   </div>
 
@@ -250,6 +253,7 @@ document.addEventListener('keyup', e => { if (e.key === held) { held = null; unl
 $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
 $('home').onclick = () => api('home');
+$('seek').onclick = () => api('seek');
 $('wake').onclick = () => api('wake');
 
 // pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
@@ -493,7 +497,9 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
     ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 neural net on ${i.nn_src === 'camera' ? 'the camera chip' : 'the Pi CPU'}` : '');
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   const R = i.run || {}, cont = R.same && !i.searching;  // unfinished run for this target: Search carries on with it
-  $('find').textContent = i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
+  $('seek').disabled = i.docked !== false || i.searching || i.returning;
+  $('seek').textContent = i.seek ? 'Finding dock... (STOP ends it)' : 'Find dock (IR)' + (i.beacon ? ' \u2022 beam heard' : '');
+  $('find').textContent = i.seek ? '2. Search' : i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
   $('newrun').hidden = !cont;
   $('newrun').disabled = $('find').disabled;
   $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :

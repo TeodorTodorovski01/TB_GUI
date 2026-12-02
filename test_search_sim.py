@@ -210,6 +210,47 @@ pb.docked = False  # undocked with the Create3 button
 pb.power_step(); assert not pb.standby
 pb.active_t = clock[0]  # drove around using the page, then docks: sleeps at once
 pb.trail, pb.route, pb.pose = None, None, (0.0, 0.0, 0.0)
-server.Bot.on_dock(pb, types.SimpleNamespace(is_docked=True))
+server.Bot.on_dock(pb, types.SimpleNamespace(is_docked=True, dock_visible=False))
 pb.power_step(); assert pb.standby
 print('standby ok')
+# --- Find dock: the same search, target = the dock's IR beam (fake receiver like .ci/demo_robot.py); start out of range
+O = server.IrOpcode
+DOCK = (-1.95, 1.45)  # front face, beam toward +x, above the half wall (y 0.9)
+DSEG = SEGS + [((-1.95, 1.3), (-1.95, 1.6))]
+
+
+def beam(x, y, th):
+    rx, ry = x - DOCK[0], y - DOCK[1]
+    d, a, to = math.hypot(rx, ry), math.atan2(ry, rx), math.atan2(-ry, -rx)
+    if d > 2.5 or abs(a) > math.radians(60) or cast(x, y, np.array([to]), SEGS)[0] < d - 0.05:
+        return None, False, d
+    red, green = a < math.radians(12), a > -math.radians(12)
+    code = (O.CODE_IR_BUOY_BOTH if red and green else O.CODE_IR_BUOY_RED if red else O.CODE_IR_BUOY_GREEN) + (d < 0.6)
+    return code, abs(explore.angle_diff(to, th)) < math.radians(12), d
+
+
+docked.clear()
+bot.map, bot.pose, bot.mode, bot.spun, bot.last_yaw, bot.path, bot.bans = explore.Map(), (1.4, -1.4, 0.0), 'spin', 0.0, 0.0, [], {}
+bot.beacon, bot.seek, bot.seek_t, bot.dock_vis, bot.searching, bot.returning, bot.deaf_until = {}, True, 0.0, False, True, False, 0.0
+bot.replan_t, bot.prog = 0.0, None
+for name in ('seek_step', 'heard'):
+    setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
+bot.end_run = lambda *a, **k: docked.append(a)
+t0 = clock[0]
+assert beam(*bot.pose)[0] is None, 'starts out of the beam'
+for k in range(9000):
+    code, front, d = beam(*bot.pose)
+    if code:
+        bot.beacon[(code, O.SENSOR_OMNI)] = clock[0]
+        if front:
+            bot.beacon[(code, O.SENSOR_DIRECTIONAL_FRONT)] = clock[0]
+    bot.dock_vis = bool(code) and front and d < 1.2
+    bot.seek_step(clock[0])
+    if docked:
+        break
+    assert bot.searching, bot.status
+    tick(DSEG)
+code, front, d = beam(*bot.pose)
+print(f'find dock: "{bot.status}" after {clock[0] - t0:.0f} s, {d:.2f} m from the dock, beam {code}, facing it {front}')
+assert 'dock found' in bot.status and code and front and d < 1.5 and not bot.seek
+print('find dock ok')

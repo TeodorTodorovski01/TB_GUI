@@ -10,7 +10,7 @@ runs.USB, runs.RAM = '/nonexistent', tempfile.mkdtemp()
 rclpy.init()
 bot = server.bot = server.Bot()
 settle = lambda: [t.join() for t in threading.enumerate() if t.name == 'run-save']
-dock = lambda d: bot.on_dock(types.SimpleNamespace(is_docked=d))
+dock = lambda d: bot.on_dock(types.SimpleNamespace(is_docked=d, dock_visible=False))
 calls = []
 bot.undock_then = calls.append  # fn = what runs when the undock action succeeded
 bot.undock_c = types.SimpleNamespace(server_is_ready=lambda: True)

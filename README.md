@@ -132,6 +132,18 @@ none clear -> the next crumb after the nearest one (it drove that way, so it was
 is skipped for 15 s and another picked. No progress for 40 s: stops. Stops ~0.6 m from the dock facing it, then
 runs the Create3 Dock action. Sim: a person steps onto the way home -> it goes around and docks.
 
+## Find dock (IR beacon)
+
+*Find dock (IR)* (main page and drive page) is the same coverage search, but the target is the dock's IR beam
+(`/ir_opcode`, no camera or calibration needed). While the robot hears the beam, the camera picture gets a dark blue
+band at the bottom. Heard on the omni receiver: it turns until the front receiver hears it (dock straight ahead),
+plans a route on the map to just before the first wall on that line and drives it around obstacles (LiDAR + IR),
+re-aiming every 2 s. Close (force field, or `/dock_status` dock_visible) and facing it: the Create3 Dock action
+docks. Beam lost for 8 s, 20 s of turning, or 15 s without progress: it explores on. Its runs are saved like any
+search (target `home:dock`), but never carried on: Find dock always starts a fresh run.
+
+PC preview with a simulated robot (dock with IR beam, LiDAR room, ball, IR sensors, battery): `.ci/demo.sh`.
+
 ## Runs (USB stick): carry on after a crash, a page reload or a charge
 
 Every search is a run folder on the USB stick (not the SD card): `/mnt/tbusb/runs/run_001`, `run_002`, ...
