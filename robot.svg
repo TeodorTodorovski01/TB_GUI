@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-171 -171 342 342" width="342" height="342">
+  <!-- TurtleBot 4 top view as a sticker, drawn by hand. 1 unit = 1 mm, (0,0) = base_link, front = up -->
+  <circle r="171" fill="#fff"/>
+  <circle r="163" fill="#3b3f45"/>
+  <!-- Create3 bumper: the front half -->
+  <path d="M-160.5,28.3 A163,163 0 1 1 160.5,28.3 L144.7,25.5 A147,147 0 1 0 -144.7,25.5 Z" fill="#24272b"/>
+  <!-- top plate on its standoffs -->
+  <rect x="-124" y="-124" width="248" height="248" rx="70" fill="#1c1d20" stroke="#55595f" stroke-width="3"/>
+  <circle cx="-95" cy="-95" r="6" fill="#8a8f96"/><circle cx="95" cy="-95" r="6" fill="#8a8f96"/>
+  <circle cx="-95" cy="95" r="6" fill="#8a8f96"/><circle cx="95" cy="95" r="6" fill="#8a8f96"/>
+  <!-- RPLIDAR (base_link -> rplidar_link is 4 cm back) -->
+  <circle cy="40" r="38" fill="#2a2c30" stroke="#e8e8e8" stroke-width="4"/>
+  <circle cy="40" r="24" fill="#d84315"/>
+  <circle cy="40" r="9" fill="#2a2c30"/>
+  <!-- UI board: display, 4 buttons, status LEDs -->
+  <rect x="-60" y="88" width="120" height="44" rx="6" fill="#1e7a3c"/>
+  <rect x="-24" y="95" width="48" height="24" rx="2" fill="#0a0a0a"/>
+  <rect x="-20" y="99" width="30" height="3" fill="#4fc3f7"/><rect x="-20" y="106" width="20" height="3" fill="#4fc3f7"/>
+  <circle cx="-44" cy="100" r="6" fill="#ddd"/><circle cx="-44" cy="120" r="6" fill="#ddd"/>
+  <circle cx="44" cy="100" r="6" fill="#ddd"/><circle cx="44" cy="120" r="6" fill="#ddd"/>
+  <circle cx="-14" cy="126" r="2.5" fill="#76ff03"/><circle cx="-5" cy="126" r="2.5" fill="#76ff03"/>
+  <circle cx="4" cy="126" r="2.5" fill="#ffea00"/><circle cx="13" cy="126" r="2.5" fill="#ff1744"/>
+  <!-- OAK-D Pro at the front: stereo pair + colour camera in the middle -->
+  <rect x="-49" y="-122" width="98" height="26" rx="8" fill="#5f6670" stroke="#e8e8e8" stroke-width="3"/>
+  <circle cx="-34" cy="-109" r="7" fill="#111"/><circle cx="34" cy="-109" r="7" fill="#111"/>
+  <circle cy="-109" r="8" fill="#111" stroke="#4fc3f7" stroke-width="2"/>
+  <!-- front arrow -->
+  <path d="M0,-158 L-22,-133 L22,-133 Z" fill="#00e5ff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+</svg>

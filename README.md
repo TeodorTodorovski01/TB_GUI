@@ -25,6 +25,13 @@ centre facing up (live LiDAR points, walls, breadcrumbs, 1 m / 2 m rings). Openi
 objects that are narrower than the robot + 5 cm (39 cm) and at least 20 cm wide get a red line with the width, on
 the map and projected onto the video (pinhole camera from the spec FOV and the URDF camera pose).
 
+The robot in the middle of the map is a TurtleBot 4 sticker (`robot.svg`, drawn by hand) at true size, with the 7 IR
+sensors where they sit on the bumper (bearings measured on this robot, 15.4 cm out as in the Create3 URDF) shown as a
+car's parking display: 4 arcs per sensor light up from the outside in, green (IR >= 150) / yellow (500) / orange (900)
+/ red (1500, the value the search marks as an obstacle), with the raw value next to them. The page draws them on top
+of the map image (no Pi CPU), updated 4 times a second. Zoom buttons: 2 / 3 / 4 / 6 m across (default 3 m, remembered
+by the browser); the server draws and caches each zoom separately.
+
 Reverse limit: the Create3's own limit is off (`safety_override: "backup_only"` in its web page at 192.168.186.2,
 *ROS 2 Parameters File*; the node key must include the namespace: `/_do_not_use/motion_control:`). The Pi can't toggle
 it (the republisher can't forward parameter services; adding them crash-loops it), so `server.py` limits reversing to

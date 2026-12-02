@@ -73,7 +73,12 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
   body.drivemode .cards{grid-column:2;grid-row:2;margin:0}}
 @media (max-width:700px){body.drivemode #dview{grid-template-columns:64px minmax(0,1fr) 64px}}
 .dmain img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
-.dmain img+img{margin-top:8px}
+#dmapbox{position:relative;margin-top:8px}
+#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#hud text{font-family:system-ui,sans-serif;font-weight:bold;text-anchor:middle;dominant-baseline:middle;paint-order:stroke;stroke:#000;fill:#fff}
+#zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
+#zoom button{padding:4px 9px;font-size:13px;border-radius:6px;background:#222c;color:#ccc;border:1px solid #444}
+#zoom button.on{background:#1565c0;color:#fff;border-color:#1565c0}
 .dside{display:flex;flex-direction:column;gap:6px}
 .ir{background:#1b1b1b;border-radius:6px;padding:5px 6px;font-size:12px;color:#bbb}
 .ir b{display:block;color:#fff;font-size:15px;font-variant-numeric:tabular-nums}
@@ -99,8 +104,11 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 <main>
 <section id="dview">
   <div class="dside" id="irl"></div>
-  <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot"><img id="dmap" alt="LiDAR map, robot in the centre facing up">
-    <p class="dnote">Map: robot in the centre facing up, rings 1 m / 2 m, orange = LiDAR now, white = walls, grey = floor,
+  <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot">
+    <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot in the centre facing up"><svg id="hud" aria-hidden="true"></svg>
+      <div id="zoom"></div></div>
+    <p class="dnote">Map: robot to scale in the centre facing up, IR sensors as parking-sensor arcs (green far, red
+      touching; number = IR value), rings 0.5 / 1 / 2 m, orange = LiDAR now, white = walls, grey = floor,
       green = checked by the camera (search), green line = path, yellow = breadcrumbs,
       <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p>
     <p class="dnote" style="color:#fa0">Reverse is unlimited on this page: the robot has <b>no cliff sensors at the back</b> - look behind it.
@@ -235,13 +243,14 @@ $('wake').onclick = () => api('wake');
 const DRIVE = location.pathname === '/drive';
 const FPS = {view: 10, mask: 5, map: 4, drive: 12, dmap: 5};
 const VIEWS = DRIVE ? {dcam: 'drive', dmap: 'dmap'} : {cam: 'view', mask: 'mask', map: 'map'};  // only what this page shows
+let span = +localStorage.dmapSpan || 3;  // drive map zoom: m across
 const pull = (img, k) => {
   clearTimeout(img._t);
   const t0 = performance.now();
   img._t = setTimeout(() => pull(img, k), 3000);  // no answer: lost on the way, ask again
   img.onload = () => { clearTimeout(img._t); img._t = setTimeout(() => next(img, k), Math.max(0, 1000 / FPS[k] - (performance.now() - t0))); };
   img.onerror = () => { clearTimeout(img._t); img._t = setTimeout(() => next(img, k), 500); };
-  img.src = `http://${location.hostname}:8002/api/frame?k=${k}&t=${Date.now()}`;
+  img.src = `http://${location.hostname}:8002/api/frame?k=${k}${k === 'dmap' ? '&span=' + span : ''}&t=${Date.now()}`;
 };
 const next = (img, k) => { if (!document.hidden) pull(img, k); };
 const resetCam = () => Object.entries(VIEWS).forEach(([id, k]) => pull($(id), k));
@@ -256,8 +265,53 @@ if (DRIVE) {
     $(col).innerHTML = `<div class="hz" id="hz_${col}">bump / cliff</div>` +
       names.map(n => `<div class="ir" id="ir_${n}">${n.replace(/_/g, ' ')}<b>-</b><i></i></div>`).join('');
   }
+  // drive map overlay, in mm around the robot (x = right, y = back; mm, not m: firefox misplaces text a few
+  // hundredths of a unit tall): the robot sticker to scale and the 7 IR
+  // sensors as a car's parking display. Bearings measured on this robot (server.py IR_DIR); the sensors sit on the
+  // bumper ~15.4 cm from the centre (Create3 URDF)
+  const IR_DIR = {side_left: 1.14, left: 0.66, front_left: 0.35, front_center_left: 0.05,
+                  front_center_right: -0.24, front_right: -0.59, right: -1.14};
+  const BANDS = [[1500, '#e53935'], [900, '#fb8c00'], [500, '#fdd835'], [150, '#43a047']];  // inner (touching) -> outer
+  const NS = 'http://www.w3.org/2000/svg', hud = $('hud'), arcs = {};
+  const svg = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return hud.appendChild(e); };
+  const pt = (r, a) => [-r * Math.sin(a) * 1000, -r * Math.cos(a) * 1000];  // r in m, a: + = left of straight ahead
+  const ring = (r0, r1, a, w) => `M${pt(r0, a - w)}A${r0 * 1000},${r0 * 1000} 0 0 0 ${pt(r0, a + w)}` +
+                                 `L${pt(r1, a + w)}A${r1 * 1000},${r1 * 1000} 0 0 1 ${pt(r1, a - w)}Z`;
+  const drawHud = () => {
+    hud.setAttribute('viewBox', `${-span * 500} ${-span * 500} ${span * 1000} ${span * 1000}`);
+    hud.replaceChildren();
+    svg('image', {href: '/robot.svg', x: -171, y: -171, width: 342, height: 342});  // Create3: 34.2 cm across
+    const dirs = Object.values(IR_DIR).sort((p, q) => p - q);
+    for (const [n, a] of Object.entries(IR_DIR)) {
+      const lr = 0.42 + dirs.indexOf(a) % 2 * 0.08;  // every other number further out: the front ones are close together
+      const gap = Math.min(...dirs.filter(d => d !== a).map(d => Math.abs(d - a)));
+      const w = Math.min(0.16, gap / 2 - 0.025);  // arc half-width: never touches the neighbour's
+      arcs[n] = {bands: BANDS.map(([, c], i) => svg('path', {d: ring(0.185 + i * 0.045, 0.215 + i * 0.045, a, w),
+                                                            fill: c, 'fill-opacity': 0.12})),
+                 text: svg('text', {x: pt(lr, a)[0], y: pt(lr, a)[1], 'font-size': span * 20, 'stroke-width': span * 5,
+                                   opacity: 0.45})};
+      arcs[n].text.textContent = '-';
+    }
+    $('zoom').innerHTML = [2, 3, 4, 6].map(m => `<button class="${m === span ? 'on' : ''}" data-m="${m}">${m} m</button>`).join('');
+  };
+  $('zoom').onclick = e => {
+    const m = +e.target.dataset.m;
+    if (!m) return;
+    span = localStorage.dmapSpan = m;
+    drawHud(); pull($('dmap'), 'dmap');
+  };
+  const showIr = ir => {
+    for (const [n, a] of Object.entries(arcs)) {
+      const v = ir[n];
+      BANDS.forEach(([t], i) => a.bands[i].setAttribute('fill-opacity', v >= t ? 0.95 : 0.12));
+      a.text.textContent = v ?? '-';
+      a.text.setAttribute('opacity', v >= 150 ? 1 : 0.45);
+    }
+  };
+  drawHud();
   const HZ = ['REVERSE LIMIT', 'BUMP', 'CLIFF', 'STALL', 'WHEEL DROP', 'NEAR'];  // irobot_create_msgs HazardDetection types
   const sensors = () => get('/api/sensors').then(r => r.json()).then(d => {
+    showIr(d.ir);
     for (const [n, v] of Object.entries(d.ir)) {
       const el = $('ir_' + n);
       if (!el) continue;
