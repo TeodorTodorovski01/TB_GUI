@@ -157,3 +157,17 @@ assert ib.map.bumps[ib.map.cell(0.25, 0.0)], 'very close IR reading should mark 
 ib.ir = {'side_left': 400}
 assert server.Bot.ir_view(ib)[0] == 1.0  # a side sensor (wall alongside) doesn't slow it down
 print('ir ok')
+# battery: charge speed and time to full / left, from current and charge (Ah)
+bb = types.SimpleNamespace(amps=None, charging=False)
+msg = lambda cur, ch: types.SimpleNamespace(percentage=ch / 1.684, current=cur, power_supply_status=0, voltage=14.3, charge=ch, capacity=1.684)
+server.time.monotonic = lambda: 0.0
+server.Bot.on_battery(bb, msg(0.3, 0.334))
+w, eta = server.Bot.battery_eta(bb)
+assert w == 4.3 and eta == 270, (w, eta)  # 1.35 Ah missing at 0.3 A = 4.5 h
+server.time.monotonic = lambda: 3.0
+server.Bot.on_battery(bb, msg(-1.0, 0.334))  # one jumpy reading barely moves the 30 s average
+assert server.Bot.battery_eta(bb)[0] > 0
+bb.amps = -0.5
+w, eta = server.Bot.battery_eta(bb)
+assert w < 0 and eta == 40, (w, eta)  # 0.334 Ah at 0.5 A
+print('battery eta ok')

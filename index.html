@@ -351,7 +351,10 @@ const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' 
 const poll = () => get('/api/info').then(r => r.json()).then(i => {
   set($('link'), 'online', 'ok');
   set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
-  set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%'),
+  // charge speed + time to full (charging) or left (driving), from the base's battery current
+  const hm = m => m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+  const eta = i.eta_min == null ? '' : ` \u00b7 ${i.watts > 0 ? '+' : ''}${i.watts} W \u00b7 ${i.watts > 0 ? 'full in' : 'left'} ~${hm(i.eta_min)}`;
+  set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%') + eta,
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   $('dock').disabled = i.docked === true;
   $('undock').disabled = i.docked === false;

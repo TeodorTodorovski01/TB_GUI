@@ -75,6 +75,7 @@ class Bot(Node):
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
         self.docked = self.battery = None  # None until the base reports
+        self.amps = self.volts = self.ah = self.ah_full = self.bat_t = None  # smoothed current, charge (Ah) for the ETA
         self.charging = False
         self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
@@ -180,6 +181,19 @@ class Bot(Node):
         self.battery = round(m.percentage * 100)
         # Create3 leaves power_supply_status at 0 (unknown); current is negative when discharging, positive when charging
         self.charging = m.current > 0.05 or m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
+        now = time.monotonic()
+        k = 1.0 if self.amps is None else min(1.0, (now - self.bat_t) / 30.0)  # ~30 s average: the reading jumps
+        self.amps = m.current if self.amps is None else self.amps + k * (m.current - self.amps)
+        self.volts, self.ah, self.ah_full, self.bat_t = m.voltage, m.charge, m.capacity, now
+
+    def battery_eta(self):
+        """(watts in (+) or out (-), minutes to full when charging / to empty otherwise) from /battery_state:
+        the Create3 reports charge and capacity in Ah. None if unknown or the current is ~0.
+        shortcut: straight-line estimate; real charging slows down near full, so the last ~10 % take longer."""
+        if self.amps is None or not self.ah_full or abs(self.amps) < 0.02:
+            return None, None
+        left = (self.ah_full - self.ah) if self.amps > 0 else self.ah
+        return round(self.amps * self.volts, 1), max(0, round(left / abs(self.amps) * 60))
 
     def nn_loop(self):
         """Neural net on the newest frame: flat out (~3/s) while searching, 1/s while someone only watches the camera
@@ -688,7 +702,9 @@ class H(BaseHTTPRequestHandler):
             bot.estop(); return self.reply(200, 'STOPPED')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
+            watts, eta = bot.battery_eta()
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
+                                               'watts': watts, 'eta_min': eta,
                                                'shots': len(bot.samples), 'calibrated': bot.calibrated,
                                                'mode': bot.det_mode, 'name': bot.names.get(bot.det_mode), 'nn_ok': nn.ok,
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
