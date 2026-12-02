@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-import os, time, threading
+import os, time, threading, json, math
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+import cv2
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
+from rclpy.qos import qos_profile_sensor_data
+from cv_bridge import CvBridge
 from geometry_msgs.msg import TwistStamped
+from sensor_msgs.msg import Image, LaserScan, BatteryState
 from irobot_create_msgs.action import Undock, Dock
+from irobot_create_msgs.msg import DockStatus
+import vision
 
 DIR = os.path.dirname(os.path.abspath(__file__))
+CALIB = os.path.join(DIR, 'colors.json')
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
+SHOTS = 4
+HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if LiDAR distance to target looks off
+LIDAR_YAW = math.pi / 2  # TB4 rplidar_link faces 90 deg left of base_link (turtlebot4_description); verify: tf2_echo base_link rplidar_link
+SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
+STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
+STOP_AREA = 0.06         # blob fills 6% of image: target reached (small balls sit below the LiDAR plane)
 
 class Bot(Node):
     def __init__(self):
@@ -19,6 +32,74 @@ class Bot(Node):
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.last, self.moving = 0.0, False
         self.create_timer(0.1, self.watchdog)
+        self.bridge, self.frame, self.scan = CvBridge(), None, None
+        self.create_subscription(Image, '/oakd/rgb/preview/image_raw',
+                                 lambda m: setattr(self, 'frame', self.bridge.imgmsg_to_cv2(m, 'bgr8')), qos_profile_sensor_data)
+        self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data)
+        self.docked = self.battery = None  # None until the base reports
+        self.create_subscription(DockStatus, '/dock_status', lambda m: setattr(self, 'docked', m.is_docked), qos_profile_sensor_data)
+        self.create_subscription(BatteryState, '/battery_state',
+                                 lambda m: setattr(self, 'battery', round(m.percentage * 100)), qos_profile_sensor_data)
+        self.samples, self.searching, self.turn = [], False, 1.0
+        self.ranges = json.load(open(CALIB)) if os.path.exists(CALIB) else None
+        self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
+        self.create_timer(0.1, self.search_step)
+
+    def capture(self):
+        if self.frame is None:
+            return 'no camera image'
+        if len(self.samples) >= SHOTS:
+            self.samples = []
+        self.samples.append(vision.crop_box(self.frame))
+        self.ranges = vision.hsv_range(self.samples)  # live preview after every shot
+        if len(self.samples) < SHOTS:
+            return f'shot {len(self.samples)}/{SHOTS} taken'
+        with open(CALIB, 'w') as f:
+            json.dump(self.ranges, f)
+        return 'calibrated - press Search'
+
+    def lidar(self, bearing, half):
+        """Closest LiDAR hit within +-half rad of bearing (base frame, + = left)."""
+        s = self.scan
+        i0 = round((bearing - half - LIDAR_YAW - s.angle_min) / s.angle_increment)
+        rs = [s.ranges[(i0 + j) % len(s.ranges)] for j in range(round(2 * half / s.angle_increment) + 1)]
+        return min((r for r in rs if s.range_min < r < s.range_max), default=math.inf)
+
+    def render(self, kind):
+        """JPEG of the camera with a box on the target ('view') or of the black/white mask ('mask')."""
+        f, r = self.frame, self.ranges
+        if f is None:
+            return None
+        if kind == 'mask':
+            img = vision.mask(f, r) if r else f[:, :, 0] * 0
+        else:
+            img, hit = f.copy(), r and vision.detect(f, r)
+            if hit:
+                x, y, w, h = hit[2]
+                cv2.rectangle(img, (x, y), (x + w, y + h), (0, 0, 255), 2)
+        return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+
+    def stop_search(self, msg):
+        self.searching, self.status = False, msg
+        self.drive(0.0, 0.0)
+
+    def search_step(self):
+        if not self.searching:
+            return
+        if self.frame is None or self.scan is None:
+            return self.stop_search('no camera/LiDAR data')
+        hit = vision.detect(self.frame, self.ranges)
+        if hit is None:
+            self.status = 'searching...'
+            return self.drive(0.0, 0.5 * self.turn)
+        err, area, _ = hit
+        self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
+        dist = self.lidar(-err * HFOV / 2, math.radians(3))
+        if area > STOP_AREA or dist < STOP_DIST:
+            return self.stop_search('found it' + (f' ({dist:.2f} m)' if dist < math.inf else ''))
+        x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
+        self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
+        self.drive(x, clamp(-1.2 * err, -0.8, 0.8))
 
     def drive(self, x, z):
         m = TwistStamped()
@@ -56,14 +137,39 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/drive':
             x = clamp(float(q.get('x', ['0'])[0]), -0.1, 0.3)
             z = clamp(float(q.get('z', ['0'])[0]), -1.0, 1.0)
-            bot.drive(x, z); return self.reply(200, 'ok')
+            bot.searching = False; bot.drive(x, z); return self.reply(200, 'ok')
         if u.path == '/api/stop':
-            bot.drive(0.0, 0.0); return self.reply(200, 'ok')
+            bot.stop_search('stopped'); return self.reply(200, 'ok')
+        if u.path == '/api/info':
+            return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'status': bot.status,
+                                               'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
+                                               'searching': bot.searching}), 'application/json')
+        if u.path == '/api/capture':
+            bot.status = bot.capture(); return self.reply(200, bot.status)
+        if u.path == '/api/reset':
+            bot.samples, bot.status = [], 'shots cleared'; return self.reply(200, bot.status)
+        if u.path == '/api/search':
+            if not bot.ranges:
+                return self.reply(409, 'calibrate first')
+            bot.searching, bot.status = True, 'searching...'; return self.reply(200, bot.status)
+        if u.path == '/api/stream':  # MJPEG, ~10 fps, until the browser closes it
+            kind = q.get('k', ['view'])[0]
+            self.send_response(200)
+            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=f')
+            self.end_headers()
+            try:
+                while True:
+                    jpg = bot.render(kind)
+                    if jpg:
+                        self.wfile.write(b'--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
+                    time.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                return
         if u.path == '/api/undock':
-            ok = bot.act(bot.undock_c, Undock.Goal()); return self.reply(200 if ok else 503, 'undock' if ok else 'nema /undock')
+            ok = bot.act(bot.undock_c, Undock.Goal()); return self.reply(200 if ok else 503, 'undocking...' if ok else 'undock not available')
         if u.path == '/api/dock':
-            ok = bot.act(bot.dock_c, Dock.Goal()); return self.reply(200 if ok else 503, 'dock' if ok else 'nema /dock')
-        self.reply(404, 'nema')
+            ok = bot.act(bot.dock_c, Dock.Goal()); return self.reply(200 if ok else 503, 'docking...' if ok else 'dock not available')
+        self.reply(404, 'not found')
 
 rclpy.init()
 bot = Bot()

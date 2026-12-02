@@ -1,42 +1,126 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>TB4</title>
+<html lang="en"><head><meta charset="utf-8"><title>TurtleBot 4</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-body{font-family:sans-serif;background:#111;color:#eee;margin:10px}
-img{width:320px;height:240px;background:#000;display:block}
-button{padding:12px 16px;margin:3px;font-size:16px;touch-action:none}
-#st{font-size:13px;margin:6px 0;height:18px}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:760px;margin-inline:auto}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+h1{font-size:20px;margin:0 auto 0 0}
+.badge{padding:4px 10px;border-radius:999px;background:#333;font-size:14px;white-space:nowrap}
+.ok{background:#1e6b3a}.warn{background:#8a6d00}.bad{background:#9b2222}
+#st{background:#1c2a3a;border-left:4px solid #4a90e2;padding:10px 12px;border-radius:6px;margin-bottom:10px;font-size:16px;min-height:42px}
+.views{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.view{position:relative}
+.view img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
+.view span{position:absolute;left:6px;top:6px;background:#000a;padding:2px 8px;border-radius:4px;font-size:13px}
+/* same box as vision.BOX: center 25% */
+#box{position:absolute;left:37.5%;top:37.5%;width:25%;height:25%;border:3px dashed #3f3;display:none}
+body.calib #box{display:block}
+button{font-size:17px;padding:12px;border:0;border-radius:8px;background:#2d2d2d;color:#eee;cursor:pointer;touch-action:none;user-select:none}
+button:active{background:#444}
+button:disabled{opacity:.35;cursor:not-allowed}
+#stop{display:block;width:100%;margin:10px 0;padding:16px;font-size:22px;font-weight:bold;background:#c62828}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.card{background:#1b1b1b;border-radius:10px;padding:12px}
+.card h2{font-size:16px;margin:0 0 8px}
+.hint{font-size:13px;color:#aaa;margin:6px 0}
+.pad{display:grid;grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,64px);gap:6px;justify-content:center}
+.pad button{font-size:26px;padding:0}
+.row{display:flex;gap:6px;margin-top:8px}.row button{flex:1}
+#calpanel{display:none}
+body.calib #calpanel{display:block}
+.dots{font-size:22px;letter-spacing:4px;color:#3f3}
+#find{background:#1565c0;width:100%;margin-top:8px}
+@media (max-width:560px){.cards{grid-template-columns:1fr}}
 </style></head><body>
-<h3>TurtleBot 4</h3>
-<div id="st">...</div>
-<img id="cam">
-<div><button id="undock">Undock</button><button id="dock">Dock</button><button id="stop">STOP</button><button id="vid">Reset video</button></div>
-<div>
-  <button data-x="0.1" data-z="0">&#8593;</button><br>
-  <button data-x="0" data-z="0.5">&#8634;</button>
-  <button data-x="-0.05" data-z="0">&#8595;</button>
-  <button data-x="0" data-z="-0.5">&#8635;</button>
-</div>
-<script>
-const st = t => document.getElementById('st').textContent = t;
-const api = p => fetch('/api/' + p).then(r => r.text()).then(t => st(t)).catch(() => st('nema vrska so serverot'));
-document.getElementById('cam').src =
-  `http://${location.hostname}:8081/stream?topic=/oakd/rgb/preview/image_raw&type=mjpeg&width=320&height=240&quality=40`;
 
+<header>
+  <h1>TurtleBot 4</h1>
+  <span id="link" class="badge">connecting...</span>
+  <span id="dk" class="badge">dock: ?</span>
+  <span id="bat" class="badge">battery: ?</span>
+</header>
+
+<div id="st">...</div>
+
+<div class="views">
+  <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
+  <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
+</div>
+
+<button id="stop">STOP</button>
+
+<div class="cards">
+  <div class="card">
+    <h2>Drive</h2>
+    <div class="pad">
+      <span></span><button data-x="0.1" data-z="0" aria-label="forward">&#8593;</button><span></span>
+      <button data-x="0" data-z="0.5" aria-label="turn left">&#8634;</button>
+      <button id="padstop" aria-label="stop">&#9632;</button>
+      <button data-x="0" data-z="-0.5" aria-label="turn right">&#8635;</button>
+      <span></span><button data-x="-0.05" data-z="0" aria-label="back">&#8595;</button><span></span>
+    </div>
+    <p class="hint">Hold an arrow to drive. Release to stop.</p>
+    <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
+    <div class="row"><button id="vid">Reset video</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Find object</h2>
+    <button id="cal" style="width:100%">1. Calibrate</button>
+    <div id="calpanel">
+      <p class="hint">Put the object inside the <b style="color:#3f3">green square</b> so it fills it.
+        Take 4 shots: near, far, from the side, other light. The mask should show the object white.</p>
+      <div class="dots" id="dots">&#9675;&#9675;&#9675;&#9675;</div>
+      <div class="row"><button id="cap">Capture</button><button id="rst">Start over</button></div>
+    </div>
+    <button id="find" disabled>2. Search</button>
+    <p class="hint" id="findhint">Calibrate first.</p>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('st').textContent = t;
+const api = (p, quiet) => fetch('/api/' + p).then(r => r.text()).then(t => quiet || say(t)).catch(() => say('No connection to the robot'));
+
+// drive: resend every 100 ms while held (server stops the bot 0.4 s after the last command)
 let timer = null;
 const halt = () => { clearInterval(timer); timer = null; api('stop'); };
 document.querySelectorAll('button[data-x]').forEach(b => {
   const p = `drive?x=${b.dataset.x}&z=${b.dataset.z}`;
-  b.onpointerdown = () => { clearInterval(timer); api(p); timer = setInterval(() => api(p), 100); };
-  b.onpointerup = b.onpointerleave = () => { if (timer) halt(); };
+  b.onpointerdown = () => { clearInterval(timer); api(p, true); timer = setInterval(() => api(p, true), 100); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => { if (timer) halt(); };
 });
-document.getElementById('undock').onclick = () => api('undock');
-document.getElementById('dock').onclick = () => api('dock');
-document.getElementById('stop').onclick = halt;
+$('stop').onclick = $('padstop').onclick = halt;
+$('undock').onclick = () => api('undock');
+$('dock').onclick = () => api('dock');
 
-const cam = document.getElementById('cam');
-const camUrl = () => `http://${location.hostname}:8081/stream?topic=/oakd/rgb/preview/image_raw&type=mjpeg&width=320&height=240&quality=40&t=${Date.now()}`;
-const resetCam = () => { cam.src = camUrl(); };
-document.getElementById('vid').onclick = resetCam;
+// views: camera + red box on the target, and the black/white mask (both from server.py)
+const resetCam = () => { $('cam').src = '/api/stream?k=view&t=' + Date.now(); $('mask').src = '/api/stream?k=mask&t=' + Date.now(); };
+$('vid').onclick = resetCam;
 resetCam();
+
+$('cal').onclick = () => document.body.classList.toggle('calib');
+$('cap').onclick = () => api('capture');
+$('rst').onclick = () => api('reset');
+$('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
+
+const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' + (cls || ''); };
+const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
+  set($('link'), 'online', 'ok');
+  set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
+  set($('bat'), 'battery: ' + (i.battery == null ? '?' : i.battery + '%'),
+      i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok');
+  $('dock').disabled = i.docked === true;
+  $('undock').disabled = i.docked === false;
+  if (!timer) say(i.status);
+  const n = i.shots % 4 || (i.shots && 4);
+  $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);
+  $('cap').textContent = n < 4 ? `Capture ${n + 1}/4` : 'Capture again';
+  $('find').disabled = !i.calibrated || i.searching;
+  $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
+  $('findhint').textContent = i.calibrated ? (i.docked ? 'Undock before searching.' : 'Ready. The robot will turn to find the object.') : 'Calibrate first.';
+}).catch(() => set($('link'), 'offline', 'bad'));
+poll(); setInterval(poll, 1000);
 </script></body></html>
