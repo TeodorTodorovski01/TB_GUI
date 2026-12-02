@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, time, threading, json, math, subprocess
+import os, time, threading, json, math, subprocess, queue
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import cv2
@@ -89,7 +89,11 @@ class Bot(Node):
         self.ir, self.ir_sub, self.hz, self._gaps = {}, None, (0.0, []), (None, [])
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
-        self.lock = threading.Lock()  # STOP and the search step never interleave
+        # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
+        # call(): rclpy is not thread-safe, and creating/destroying subscriptions or sending action goals from the web
+        # threads while the executor waits is the likely cause of the malloc() crashes (server restarts, run lost)
+        self.jobs, self.ros_tid = queue.SimpleQueue(), None
+        self.gc = self.create_guard_condition(self.run_jobs)
         self.stop_until = self.seen = 0.0
         self.goals = []  # dock/undock goals, cancelled by STOP
         c = json.load(open(CALIB)) if os.path.exists(CALIB) else {}
@@ -107,6 +111,33 @@ class Bot(Node):
         self.standby, self.active_t = False, 0.0  # 0: starting up on the dock sleeps at once too
         self.lidar_c = {False: self.create_client(Empty, '/stop_motor'), True: self.create_client(Empty, '/start_motor')}
         self.create_timer(2.0, self.power_step)
+
+    def call(self, fn, timeout=3.0):
+        """Run fn() on the ROS thread and return its result (exceptions re-raised here). TimeoutError if the ROS
+        thread doesn't get to it in time."""
+        if threading.get_ident() == self.ros_tid:
+            return fn()
+        job = [fn, threading.Event(), None, None]
+        self.jobs.put(job)
+        self.gc.trigger()  # wakes the executor now: no polling timer
+        if not job[1].wait(timeout):
+            raise TimeoutError('ROS thread busy')
+        if job[3]:
+            raise job[3]
+        return job[2]
+
+    def run_jobs(self):
+        self.ros_tid = threading.get_ident()
+        while True:
+            try:
+                job = self.jobs.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                job[2] = job[0]()
+            except Exception as e:
+                job[3] = e
+            job[1].set()
 
     def sub_ir(self):
         want = self.searching or self.returning or time.monotonic() - self.drive_seen < 3
@@ -168,7 +199,7 @@ class Bot(Node):
             elif not on and getattr(self, attr) is not None:
                 self.destroy_subscription(getattr(self, attr))
                 setattr(self, attr, None)
-        cpu_governor('ondemand' if on else 'powersave')
+        threading.Thread(target=cpu_governor, args=('ondemand' if on else 'powersave',), daemon=True).start()  # sudo: slow
         if not on:
             self.frame, self.scan = None, None  # no stale picture / scan while off
         self.status = ('woke up - LiDAR spinning up (a few seconds)' if on else
@@ -190,7 +221,7 @@ class Bot(Node):
         self.docked = m.is_docked
 
     def start_return(self, msg):
-        """Head home crumb by crumb (caller holds the lock). False if there is no trail."""
+        """Head home crumb by crumb (on the ROS thread). False if there is no trail."""
         if not self.trail.pts or self.pose is None:
             return False
         s = self.trail.pts[0]  # where it undocked = the dock
@@ -206,24 +237,22 @@ class Bot(Node):
         kinds = {d.type for d in m.detections}
         if m.detections:  # for the drive page: which side bumped / saw a cliff
             self.hz = (time.monotonic(), [(d.type, d.header.frame_id) for d in m.detections])
-        with self.lock:
-            if not (self.searching or self.returning):
-                return  # manual driving: the Create3's own reflexes handle it
-            if HazardDetection.WHEEL_DROP in kinds:
-                return self.stop_search('wheel dropped (lifted?) - stopped')
-            if kinds & {HazardDetection.BUMP, HazardDetection.CLIFF, HazardDetection.STALL} and self.mode != 'backoff':
-                if self.pose:
-                    self.map.mark_ahead(self.pose)
-                self.bumps += self.returning
-                if self.bumps > 3:
-                    return self.stop_search('bumped 4 times on the way home - stopped, drive it manually')
-                self.mode, self.until, self.status = 'backoff', time.monotonic() + 1.0, 'bump/cliff - backing off'
-                self.drive(0.0, 0.0)
+        if not (self.searching or self.returning):
+            return  # manual driving: the Create3's own reflexes handle it
+        if HazardDetection.WHEEL_DROP in kinds:
+            return self.stop_search('wheel dropped (lifted?) - stopped')
+        if kinds & {HazardDetection.BUMP, HazardDetection.CLIFF, HazardDetection.STALL} and self.mode != 'backoff':
+            if self.pose:
+                self.map.mark_ahead(self.pose)
+            self.bumps += self.returning
+            if self.bumps > 3:
+                return self.stop_search('bumped 4 times on the way home - stopped, drive it manually')
+            self.mode, self.until, self.status = 'backoff', time.monotonic() + 1.0, 'bump/cliff - backing off'
+            self.drive(0.0, 0.0)
 
     def on_kidnap(self, m):
         if m.is_kidnapped and (self.searching or self.returning):
-            with self.lock:
-                self.stop_search('robot lifted - stopped')
+            self.stop_search('robot lifted - stopped')
 
     def on_battery(self, m):
         self.battery = round(m.percentage * 100)
@@ -448,13 +477,12 @@ class Bot(Node):
 
     def estop(self):
         """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s."""
-        with self.lock:
-            self.searching, self.returning, self.status = False, False, 'STOPPED'
-            self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
-            for g in self.goals:
-                g.cancel_goal_async()
-            self.goals = []
-            self.drive(0.0, 0.0)
+        self.searching, self.returning, self.status = False, False, 'STOPPED'
+        self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
+        for g in self.goals:
+            g.cancel_goal_async()
+        self.goals = []
+        self.drive(0.0, 0.0)
 
     def link_lost(self, now):
         """The page polls /api/info every 1 s; silence = no one can press STOP. Wi-Fi drops are common, so first
@@ -470,14 +498,13 @@ class Bot(Node):
         return True
 
     def search_step(self):
-        with self.lock:
-            if self.searching:
-                self._search_step()
-            elif self.returning:
-                self._return_step()
-            if self.status != self._logged:  # journalctl -u tb4web shows what the search did
-                self._logged = self.status
-                self.get_logger().info(self.status)
+        if self.searching:
+            self._search_step()
+        elif self.returning:
+            self._return_step()
+        if self.status != self._logged:  # journalctl -u tb4web shows what the search did
+            self._logged = self.status
+            self.get_logger().info(self.status)
 
     def _return_step(self):
         """Drive the breadcrumb route home, then face the dock and hand over to the Create3 Dock action."""
@@ -717,7 +744,7 @@ class Bot(Node):
             self.drive(0.0, 0.0)
 
     def act(self, client, goal):
-        if not client.wait_for_server(timeout_sec=1.0):
+        if not client.server_is_ready():  # runs on the ROS thread: never block it waiting
             return False
         client.send_goal_async(goal).add_done_callback(lambda f: self.goals.append(f.result()))
         return True
@@ -742,10 +769,31 @@ STANDBY_JPG = cv2.imencode('.jpg', _img)[1].tobytes()  # shown instead of the ca
 WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/home', '/api/undock', '/api/dock',
          '/api/mode', '/api/target', '/api/set'}
 
+# answered on the web thread: they only read (pictures are drawn there so the ROS thread never waits for JPEG work)
+READ_ONLY = {'/', '/drive', '/api/info', '/api/sensors', '/api/settings', '/api/targets', '/api/frame'}
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'  # keep-alive: no new TCP connection per request (every reply has Content-Length)
+    held = None  # route() on the ROS thread puts its reply here; the web thread sends it
     def log_message(self, *a): pass
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path in READ_ONLY:
+            return self.route(u, q)
+        if u.path == '/api/stop':
+            bot.pub.publish(TwistStamped())  # zero speed at once, even if the ROS thread is busy (publish is thread-safe)
+        self.held = []
+        try:
+            bot.call(lambda: self.route(u, q))
+        except Exception as e:
+            self.held = None
+            return self.reply(503, f'robot busy, try again ({e})')
+        held, self.held = self.held, None
+        if held:
+            self.reply(*held)
     def reply(self, code, body, ctype='text/plain'):
+        if self.held is not None:
+            return self.held.extend((code, body, ctype))
         b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header('Content-Type', ctype)
@@ -753,8 +801,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(b)
-    def do_GET(self):
-        u = urlparse(self.path); q = parse_qs(u.query)
+    def route(self, u, q):
         if u.path in WAKES:
             bot.wake()
         if u.path == '/api/wake':
@@ -767,8 +814,7 @@ class H(BaseHTTPRequestHandler):
             z = clamp(float(q.get('z', ['0'])[0]), -1.0, 1.0)
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
-            with bot.lock:
-                bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
+            bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
             return self.reply(200, 'ok')
         if u.path == '/api/stop':
             bot.estop(); return self.reply(200, 'STOPPED')
@@ -850,18 +896,16 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'calibrate first')
             if bot.docked:
                 return self.reply(409, 'undock first')
-            with bot.lock:
-                bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
-                bot.path, bot.goal, bot.bans = [], None, {}
-                bot.map.seen[:] = False  # new search: nothing checked yet
-                bot.searching, bot.status = True, 'searching...'
+            bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
+            bot.path, bot.goal, bot.bans = [], None, {}
+            bot.map.seen[:] = False  # new search: nothing checked yet
+            bot.searching, bot.status = True, 'searching...'
             return self.reply(200, bot.status)
         if u.path == '/api/home':
             if bot.docked:
                 return self.reply(409, 'already docked')
-            with bot.lock:
-                bot.bumps = 0
-                ok = bot.start_return('returning to dock...')
+            bot.bumps = 0
+            ok = bot.start_return('returning to dock...')
             return self.reply(200, bot.status) if ok else self.reply(409, 'no breadcrumb trail (undock first)')
         if u.path == '/api/clearmap':
             bot.map = explore.Map(); return self.reply(200, 'map cleared')
