@@ -168,7 +168,10 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 <script>
 const $ = id => document.getElementById(id);
 const say = t => $('st').textContent = t;
-const api = (p, quiet) => fetch('/api/' + p).then(r => r.text()).then(t => quiet || say(t)).catch(() => say('No connection to the robot'));
+// every request gives up after 2.5 s: on bad Wi-Fi hung requests would otherwise pile up and use all the
+// browser's connections to the robot, and then STOP couldn't get through
+const get = url => fetch(url, {signal: AbortSignal.timeout(2500), cache: 'no-store'});
+const api = (p, quiet) => get('/api/' + p).then(r => r.text()).then(t => quiet || say(t)).catch(() => say('No connection to the robot'));
 
 // drive: resend every 100 ms while held (server stops the bot 0.4 s after the last command)
 let timer = null;
@@ -223,14 +226,23 @@ $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
 $('home').onclick = () => api('home');
 
-// views: camera + red box on the target, and the black/white mask (both from server.py)
-// streams come from port 8002 so they never use up the browser's connections to 8000 (STOP)
-const stream = k => `http://${location.hostname}:8002/api/stream?k=${k}&t=${Date.now()}`;
+// pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
+// One JPEG at a time per view: the next is asked for only when the last arrived, so a slow link never piles up
+// old frames, a lost one is asked for again after 3 s, and nothing is fetched while the tab is hidden.
 const DRIVE = location.pathname === '/drive';
-const resetCam = () => {  // only the streams this page shows: each one costs the robot CPU
-  if (DRIVE) { $('dcam').src = stream('drive'); $('dmap').src = stream('dmap'); }
-  else { $('cam').src = stream('view'); $('mask').src = stream('mask'); $('map').src = stream('map'); }
+const FPS = {view: 10, mask: 5, map: 4, drive: 12, dmap: 5};
+const VIEWS = DRIVE ? {dcam: 'drive', dmap: 'dmap'} : {cam: 'view', mask: 'mask', map: 'map'};  // only what this page shows
+const pull = (img, k) => {
+  clearTimeout(img._t);
+  const t0 = performance.now();
+  img._t = setTimeout(() => pull(img, k), 3000);  // no answer: lost on the way, ask again
+  img.onload = () => { clearTimeout(img._t); img._t = setTimeout(() => next(img, k), Math.max(0, 1000 / FPS[k] - (performance.now() - t0))); };
+  img.onerror = () => { clearTimeout(img._t); img._t = setTimeout(() => next(img, k), 500); };
+  img.src = `http://${location.hostname}:8002/api/frame?k=${k}&t=${Date.now()}`;
 };
+const next = (img, k) => { if (!document.hidden) pull(img, k); };
+const resetCam = () => Object.entries(VIEWS).forEach(([id, k]) => pull($(id), k));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resetCam(); });
 if (DRIVE) {
   document.body.classList.add('drivemode');
   document.title = 'TurtleBot 4 - drive';
@@ -242,7 +254,7 @@ if (DRIVE) {
       names.map(n => `<div class="ir" id="ir_${n}">${n.replace(/_/g, ' ')}<b>-</b><i></i></div>`).join('');
   }
   const HZ = ['REVERSE LIMIT', 'BUMP', 'CLIFF', 'STALL', 'WHEEL DROP', 'NEAR'];  // irobot_create_msgs HazardDetection types
-  const sensors = () => fetch('/api/sensors').then(r => r.json()).then(d => {
+  const sensors = () => get('/api/sensors').then(r => r.json()).then(d => {
     for (const [n, v] of Object.entries(d.ir)) {
       const el = $('ir_' + n);
       if (!el) continue;
@@ -260,7 +272,8 @@ if (DRIVE) {
     }
     $('ngaps').textContent = d.gaps;
   }).catch(() => {});
-  setInterval(sensors, 200);
+  let busy = false;  // one sensor request at a time
+  setInterval(() => { if (!busy && !document.hidden) { busy = true; sensors().finally(() => { busy = false; }); } }, 250);
 }
 $('clearmap').onclick = () => api('clearmap');
 $('vid').onclick = resetCam;
@@ -289,7 +302,7 @@ const fill = c => {
   $('t_shape_tol').disabled = !c.shape_on;
   $('swatch').style.background = `linear-gradient(90deg,${hue(c.h_from)},${c.h_from > c.h_to ? hue(180) + ',' : ''}${hue(c.h_to)})`;
 };
-const setCfg = (k, v, save) => fetch(`/api/set?${k}=${v}` + (save ? '&save=1' : '')).then(r => r.json()).then(fill).catch(() => {});
+const setCfg = (k, v, save) => get(`/api/set?${k}=${v}` + (save ? '&save=1' : '')).then(r => r.json()).then(fill).catch(() => {});
 let pend = null, tm = null;  // while dragging send at most every 100 ms
 const live = (k, v) => { pend = [k, v]; tm = tm || setTimeout(() => { tm = null; setCfg(...pend); }, 100); };
 const buildTune = m => {
@@ -304,14 +317,14 @@ const buildTune = m => {
   });
   if (m === 'color') $('t_shape_on').onchange = e => setCfg('shape_on', e.target.checked ? 1 : 0, true);
 };
-const loadCfg = () => fetch('/api/settings').then(r => r.ok ? r.json() : null)
+const loadCfg = () => get('/api/settings').then(r => r.ok ? r.json() : null)
   .then(c => { $('tune').hidden = !c; if (c) fill(c); }).catch(() => {});
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
 
 // saved targets: two tables (colour / neural net), Load makes one active, Save stores the active one under a name
 let saved = {color: [], nn: []}, active = '';
-const loadTargets = () => fetch('/api/targets').then(r => r.json()).then(t => { saved = t; drawTargets(); }).catch(() => {});
+const loadTargets = () => get('/api/targets').then(r => r.json()).then(t => { saved = t; drawTargets(); }).catch(() => {});
 const drawTargets = () => ['color', 'nn'].forEach(m => {
   const tb = $('tb_' + m);
   tb.replaceChildren();
@@ -335,7 +348,7 @@ const refresh = () => { poll(); loadTargets(); loadCfg(); };
 loadTargets();
 
 const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' + (cls || ''); };
-const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
+const poll = () => get('/api/info').then(r => r.json()).then(i => {
   set($('link'), 'online', 'ok');
   set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
   set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%'),

@@ -20,20 +20,27 @@ DEFAULTS = {'min_conf': 0.4, 'match': 0.35, 'stop_size': 6.0}
 LEARN_CONF = 0.2  # calibration accepts weaker detections: the object is known to be in the box
 
 _lock = threading.Lock()  # one cv2.dnn net is not safe to call from two threads
-_net = None
-if os.path.exists(os.path.join(DIR, 'ssd_mobilenet_v3.pb')):
-    _net = cv2.dnn_DetectionModel(os.path.join(DIR, 'ssd_mobilenet_v3.pb'), os.path.join(DIR, 'ssd_mobilenet_v3.pbtxt'))
-    _net.setInputSize(320, 320)
-    _net.setInputScale(1 / 127.5)
-    _net.setInputMean((127.5, 127.5, 127.5))
-    _net.setInputSwapRB(True)
-ok = _net is not None
+PB, PBTXT = os.path.join(DIR, 'ssd_mobilenet_v3.pb'), os.path.join(DIR, 'ssd_mobilenet_v3.pbtxt')
+ok = os.path.exists(PB) and os.path.exists(PBTXT)
+_net = None  # loaded on first use: ~50 MB that colour mode never needs
+
+
+def _model():
+    global _net
+    if _net is None:
+        cv2.setNumThreads(2)  # leave 2 of the Pi's 4 cores to ROS, LiDAR and the web server
+        _net = cv2.dnn_DetectionModel(PB, PBTXT)
+        _net.setInputSize(320, 320)
+        _net.setInputScale(1 / 127.5)
+        _net.setInputMean((127.5, 127.5, 127.5))
+        _net.setInputSwapRB(True)
+    return _net
 
 
 def detect(bgr, conf=LEARN_CONF):
     """[(class_id, score, (x, y, w, h)), ...] ~0.3 s on the Pi 4."""
     with _lock:
-        c, s, b = _net.detect(bgr, conf)
+        c, s, b = _model().detect(bgr, conf)
     return [(int(k), float(v), tuple(int(n) for n in r)) for k, v, r in zip(np.array(c).flatten(), np.array(s).flatten(), b)]
 
 

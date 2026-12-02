@@ -29,6 +29,9 @@ CAM_X, CAM_Z = -0.06, 0.244  # camera from base_link (tf base_link -> oakd_rgb_c
 LIDAR_X, LIDAR_Z = -0.04, 0.193
 REVERSE_MAX = 0.10       # m of reversing without driving forward, except manual driving on the drive page. The Create3's
                          # own limit is off (safety_override backup_only, set on the base) because the Pi can't toggle it
+LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
+FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
+RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
@@ -53,6 +56,8 @@ class Bot(Node):
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.last, self.moving = 0.0, False
         self.rev_from, self.drive_seen = None, 0.0  # where reversing started; last poll from an open drive page
+        self.img_t = self.view_seen = 0.0  # last frame used; last time someone fetched the camera view
+        self._bl, self._jpg, self._logged = (None, []), {}, ''  # colour blobs of the last frame; rendered pictures
         self.create_timer(0.1, self.watchdog)
         self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
@@ -67,11 +72,10 @@ class Bot(Node):
         self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
-        # 7 front IR proximity sensors, needs ir_intensity enabled in republisher.yaml
-        self.ir, self.hz, self._gaps = {}, (0.0, []), (None, [])
-        self.create_subscription(IrIntensityVector, '/ir_intensity',
-                                 lambda m: setattr(self, 'ir', {r.header.frame_id[13:]: r.value for r in m.readings}),
-                                 qos_profile_sensor_data)
+        # 7 front IR proximity sensors (needs ir_intensity enabled in republisher.yaml): 59 msgs/s cost ~18 % of a
+        # core just to receive and only the drive page shows them, so sub_ir() subscribes only while it is open
+        self.ir, self.ir_sub, self.hz, self._gaps = {}, None, (0.0, []), (None, [])
+        self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
@@ -86,7 +90,21 @@ class Bot(Node):
         threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
 
+    def sub_ir(self):
+        want = time.monotonic() - self.drive_seen < 3
+        if want and self.ir_sub is None:
+            self.ir_sub = self.create_subscription(
+                IrIntensityVector, '/ir_intensity',
+                lambda m: setattr(self, 'ir', {r.header.frame_id[13:]: r.value for r in m.readings}), qos_profile_sensor_data)
+        elif not want and self.ir_sub is not None:
+            self.destroy_subscription(self.ir_sub)
+            self.ir_sub, self.ir = None, {}
+
     def on_image(self, m):
+        now = time.monotonic()
+        if now - self.img_t < FRAME_DT:
+            return
+        self.img_t = now
         f = self.bridge.imgmsg_to_cv2(m, 'bgr8')
         self.light.update(f)
         self.frame = self.light.apply(f)  # colour-corrected: everything (view, calibration, both detectors) uses this
@@ -154,10 +172,11 @@ class Bot(Node):
         self.charging = m.current > 0.05 or m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
 
     def nn_loop(self):
-        """Neural net on the newest frame, as fast as the CPU allows (~3/s), while NN mode is in use."""
+        """Neural net on the newest frame: flat out (~3/s) while searching, 1/s while someone only watches the camera
+        view, not at all otherwise (it's the most CPU-hungry part: ~1 core while running)."""
         while True:
-            f = self.frame
-            if self.det_mode != 'nn' or f is None or not (self.searching or time.monotonic() - self.seen < 3):
+            f, t0 = self.frame, time.monotonic()
+            if self.det_mode != 'nn' or f is None or not (self.searching or t0 - self.view_seen < 2):
                 time.sleep(0.2)
                 continue
             try:
@@ -166,6 +185,8 @@ class Bot(Node):
             except Exception as e:  # keep the thread alive; search sees no target
                 self.get_logger().error(f'nn: {e}')
                 time.sleep(1.0)
+            if not self.searching:
+                time.sleep(max(0.0, 1.0 - (time.monotonic() - t0)))
 
     @property
     def calibrated(self):
@@ -264,8 +285,10 @@ class Bot(Node):
         if self.det_mode == 'nn':  # from nn_loop (slightly older frame); stale = nothing seen
             t, b, _ = self.nnb
             return b if time.monotonic() - t < 1.0 else []
-        c = self.cfg
-        return vision.blobs(f, self.ranges, self.shape if c['shape_on'] else None, c['min_size'] / 100, c['shape_tol'])
+        if self._bl[0] is not f:  # once per frame, shared by the search and the video view
+            c = self.cfg
+            self._bl = (f, vision.blobs(f, self.ranges, self.shape if c['shape_on'] else None, c['min_size'] / 100, c['shape_tol']))
+        return self._bl[1]
 
     def lidar(self, bearing, half):
         """Closest LiDAR hit within +-half rad of bearing (base frame, + = left)."""
@@ -301,6 +324,15 @@ class Bot(Node):
                     cv2.putText(img, f'{math.dist(p, q) * 100:.0f} cm', ((a[0] + b[0]) // 2 - 20, (a[1] + b[1]) // 2 - 8),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         return img
+
+    def jpeg(self, kind):
+        """Picture for the page, drawn at most every RENDER_DT[kind] however many viewers ask."""
+        now = time.monotonic()
+        t, jpg = self._jpg.get(kind, (0.0, None))
+        if now - t >= RENDER_DT[kind]:
+            jpg = self.render(kind)
+            self._jpg[kind] = (now, jpg)
+        return jpg
 
     def render(self, kind):
         """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
@@ -350,18 +382,34 @@ class Bot(Node):
             self.goals = []
             self.drive(0.0, 0.0)
 
+    def link_lost(self, now):
+        """The page polls /api/info every 1 s; silence = no one can press STOP. Wi-Fi drops are common, so first
+        stand still and carry on when the page is back; only give up after LINK_GIVE_UP."""
+        gone = now - self.seen
+        if gone > LINK_GIVE_UP:
+            self.stop_search(f'no connection to the page for {LINK_GIVE_UP:.0f} s - stopped')
+        elif gone > LINK_PAUSE:
+            self.drive(0.0, 0.0)
+            self.status = 'paused: lost the connection to the page - carries on when it is back'
+        else:
+            return False
+        return True
+
     def search_step(self):
         with self.lock:
             if self.searching:
                 self._search_step()
             elif self.returning:
                 self._return_step()
+            if self.status != self._logged:  # journalctl -u tb4web shows what the search did
+                self._logged = self.status
+                self.get_logger().info(self.status)
 
     def _return_step(self):
         """Drive the breadcrumb route home, then face the dock and hand over to the Create3 Dock action."""
         now = time.monotonic()
-        if now - self.seen > 2.0:
-            return self.stop_search('connection lost - stopped')
+        if self.link_lost(now):
+            return
         if self.scan is None or self.pose is None:
             return self.stop_search('no LiDAR/odometry data')
         if self.mode == 'backoff':
@@ -398,8 +446,8 @@ class Bot(Node):
     def _search_step(self):
         """Target in view: drive to it. Otherwise coverage search (explore_step). Bumps/cliffs: back off, re-plan."""
         now = time.monotonic()
-        if now - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
-            return self.stop_search('connection lost - stopped')
+        if self.link_lost(now):
+            return
         if self.frame is None or self.scan is None or self.pose is None:
             return self.stop_search('no camera/LiDAR/odometry data')
         if self.battery is not None and self.battery < 15:
@@ -496,12 +544,14 @@ class Bot(Node):
 bot = None
 
 class H(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'  # keep-alive: no new TCP connection per request (every reply has Content-Length)
     def log_message(self, *a): pass
     def reply(self, code, body, ctype='text/plain'):
         b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(b)))
+        self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(b)
     def do_GET(self):
@@ -610,19 +660,14 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, bot.status) if ok else self.reply(409, 'no breadcrumb trail (undock first)')
         if u.path == '/api/clearmap':
             bot.map = explore.Map(); return self.reply(200, 'map cleared')
-        if u.path == '/api/stream':  # MJPEG, ~10 fps, until the browser closes it
+        if u.path == '/api/frame':  # one JPEG; the page asks for the next when this one arrived (self-pacing)
             kind = q.get('k', ['view'])[0]
-            self.send_response(200)
-            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=f')
-            self.end_headers()
-            try:
-                while True:
-                    jpg = bot.render(kind)
-                    if jpg:
-                        self.wfile.write(b'--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
-                    time.sleep(0.066 if kind in ('drive', 'dmap') else 0.1)  # driving: ~15 fps
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            if kind not in RENDER_DT:
+                return self.reply(404, 'unknown picture')
+            if kind == 'view':
+                bot.view_seen = time.monotonic()
+            jpg = bot.jpeg(kind)
+            return self.reply(200, jpg, 'image/jpeg') if jpg else self.reply(503, 'no picture yet')
         if u.path == '/api/undock':
             ok = bot.act(bot.undock_c, Undock.Goal()); return self.reply(200 if ok else 503, 'undocking...' if ok else 'undock not available')
         if u.path == '/api/dock':
@@ -633,6 +678,6 @@ if __name__ == '__main__':  # importable for tests
     rclpy.init()
     bot = Bot()
     threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
-    # video streams on 8002: browsers allow ~6 connections per host:port, streams must not starve STOP on 8000
+    # pictures on 8002: browsers allow ~6 connections per host:port, pictures must not starve STOP on 8000
     threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8002), H).serve_forever, daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0', 8000), H).serve_forever()

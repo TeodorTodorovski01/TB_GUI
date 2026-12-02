@@ -2,11 +2,14 @@
 
 Web UI for a TurtleBot 4 (ROS 2 Jazzy): drive, colour + shape calibration, object search with simple mapping.
 
-Runs on the robot from `/home/ubuntu/webui` via `tb4web.service` (`start.sh`). Page on port 8000, video/map streams on 8002.
+Runs on the robot from `/home/ubuntu/webui` via `tb4web.service` (`start.sh`). Page on port 8000, pictures (camera, mask,
+maps) on 8002 so they never use up the browser's connections that STOP needs.
 
 ## Robot-side setup this needs
 
 - **Fast DDS over UDP**: `start.sh` sets `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (shared memory delivered no data on this Pi).
+- **Camera 15 fps**: `i_fps: 15.0` in `oakd_pro.yaml` (was 30; nothing here needs more, and every frame costs CPU
+  in the camera driver and in `server.py` just to receive). Old file: `oakd_pro.yaml.30fps`.
 - **Camera auto exposure**: `r_set_man_exposure: false` in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/oakd_pro.yaml` (was fixed 33 ms / ISO 1600, washed out in bright
   rooms; that version saved next to it as `oakd_pro.yaml.manual-exposure`). Also reset by an `apt upgrade`.
@@ -75,6 +78,22 @@ near an older crumb cuts the loop (at crumb 30, back next to 12: trail becomes 0
 between them. *Return to dock*, or
 battery < 15% during a search, drives back: from each point it jumps to the crumb closest to the dock that has a
 clear straight line on the map, stops ~0.6 m from the dock facing it, then runs the Create3 Dock action.
+
+## Efficiency and bad Wi-Fi
+
+Measured with the main page open in NN mode: `server.py` 235 % -> 89 % CPU, Pi idle 5 % -> 43 %.
+- Pictures: the page asks for one JPEG at a time per view (next one when the last arrived; lost ones are asked for
+  again after 3 s; nothing while the tab is hidden). The server draws each picture once per `RENDER_DT` however many
+  viewers there are; maps at 5/s. Colour detection runs once per frame for search and view together.
+- Every page request times out after 2.5 s, so hung requests can't block STOP. HTTP keep-alive.
+- Lost connection to the page (no `/api/info` poll for 2 s): search / return **pause** (robot stands still) and carry
+  on when the page is back; stopped only after 60 s.
+- Neural net: only while searching (flat out) or while someone watches the camera view (1/s); model loaded on first
+  use; 2 OpenCV threads.
+- IR sensors (59 msgs/s, ~18 % CPU just to receive) subscribed only while the drive page is open.
+- Map update traces free space to 5 m in 10 cm steps (12 -> 8 ms per scan). `web_video_server` (port 8081) no longer
+  started: the page doesn't use it.
+- Search status changes are logged: `journalctl -u tb4web | grep web_ui` shows what a search did.
 
 ## Crashes
 

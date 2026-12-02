@@ -87,3 +87,13 @@ assert drive(-0.1, free=True) == -0.1  # drive page
 assert drive(0.1) == 0.1 and rb.rev_from is None  # forward resets
 assert drive(-0.1) == -0.1
 print('reverse limit ok')
+# lost connection to the page: pause (stand still, keep searching), carry on when it's back, give up after 60 s
+lb = types.SimpleNamespace(seen=100.0, searching=True, returning=False, status='', cmd=None)
+lb.drive = lambda x, z: setattr(lb, 'cmd', (x, z))
+lb.stop_search = lambda msg: (setattr(lb, 'searching', False), setattr(lb, 'status', msg))
+assert server.Bot.link_lost(lb, 101.0) is False
+assert server.Bot.link_lost(lb, 105.0) is True and lb.searching and lb.cmd == (0.0, 0.0) and 'paused' in lb.status
+lb.seen = 106.0
+assert server.Bot.link_lost(lb, 106.5) is False and lb.searching  # page back: carries on
+assert server.Bot.link_lost(lb, 170.0) is True and not lb.searching
+print('link loss ok')

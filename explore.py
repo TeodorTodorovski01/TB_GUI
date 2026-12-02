@@ -9,6 +9,7 @@ VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240
 HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes 1: a wall stays, a person who
                       # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
 FREE_INF = 3.0        # m, a beam with no return counts as open this far
+FREE_MAX = 5.0        # m: free space (and fading) only traced this far, in 10 cm steps - keeps a scan update cheap
 SEE_RANGE = 1.5       # m the camera counts as checked: a 7 cm ball is still ~0.2 % of the picture (min size) at 1.8 m
 INFLATE = 2           # cells: the robot centre keeps 20 cm from walls (Create3 radius 17 cm)
 DONE_GAIN = 0.3       # m2: when no reachable spot shows more unchecked floor than this, the search is over
@@ -41,7 +42,7 @@ class Map:
         # seen through = free now: every cell a beam crosses before its hit (no return = open for FREE_INF m).
         # Stops 1.5 cells short so a beam grazing a wall doesn't wipe the wall. People who walked off fade out.
         reach = np.where(ok, r - 1.5 * RES, np.where(np.isposinf(r), FREE_INF, 0.0))
-        t = np.arange(RES, 8.0, RES / 2)
+        t = np.arange(RES, FREE_MAX, RES)
         on = t[None, :] < reach[:, None]
         self.free |= self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
         self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)

@@ -24,7 +24,7 @@ class Light:
     - colour cast: the least coloured surfaces (walls, floor) should come out grey; gains that make them grey go on
       every frame (grey-world white balance), so a lamp's colour or a white-balance jump doesn't move the hue
     - brightness: the scene's median V, compared with calibration to scale the brightness thresholds"""
-    RATE = 0.05  # per frame, camera runs 30 fps
+    RATE = 0.1  # per frame; server.py uses 15 frames a second -> ~1 s to settle
 
     def __init__(self):
         self.gain, self.bright = np.ones(3, np.float32), None
