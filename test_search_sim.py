@@ -172,6 +172,18 @@ bb.amps = -0.5
 w, eta = server.Bot.battery_eta(bb)
 assert w < 0 and eta == 40, (w, eta)  # 0.334 Ah at 0.5 A
 print('battery eta ok')
+
+# battery drop-down: health = full capacity / design (spec 1.8 Ah when the base sends none), per-cell voltage, NaN-safe
+nan = float('nan')
+bh = types.SimpleNamespace(bat_msg=types.SimpleNamespace(design_capacity=nan, capacity=1.62, charge=1.2, voltage=15.6,
+                                                       current=-1.1, cell_voltage=[], temperature=nan, power_supply_health=1))
+h = server.Bot.battery_health(bh)
+assert h['soh'] == 90 and h['grade'] == 'good' and h['design_spec'] and h['cell_v'] == 3.9 and h['watts'] == -17.2
+assert h['temp'] is None and h['bms'] == 'good' and h['wh_left'] == 17.3
+bh.bat_msg.capacity, bh.bat_msg.design_capacity = 1.0, 2.0
+assert server.Bot.battery_health(bh)['grade'] == 'replace' and not server.Bot.battery_health(bh)['design_spec']
+assert server.Bot.battery_health(types.SimpleNamespace()) is None
+print('battery health ok')
 # standby: docked + idle 120 s -> LiDAR off, camera unsubscribed; page action wakes; off the dock always awake
 calls = []
 cl = lambda name: types.SimpleNamespace(service_is_ready=lambda: True, srv_name=name, call_async=lambda r: calls.append(name))

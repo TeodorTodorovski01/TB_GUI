@@ -32,6 +32,11 @@ CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
 TARGETS = os.path.join(DIR, 'targets.json')  # saved, named targets: {'color': {name: ...}, 'nn': {name: ...}}
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
 SHOTS = 4
+# Create3 battery: Li-ion 4S, 14.4 V nominal, 26 Wh -> 1.8 Ah (spec; used when the base doesn't report design_capacity).
+# A cell is empty at ~3.0 V and full at 4.2 V. Health = full-charge capacity / design: Li-ion counts as worn out at 80 %
+DESIGN_AH, CELLS, NOMINAL_V = 1.8, 4, 14.4
+BMS_HEALTH = {0: None, 1: 'good', 2: 'overheat', 3: 'dead', 4: 'overvoltage', 5: 'failure', 6: 'cold',
+              7: 'watchdog timer', 8: 'safety timer'}  # sensor_msgs/BatteryState power_supply_health
 # preview = centre square of the 16:9 picture (i_keep_preview_aspect_ratio: true), so it sees the 69 deg spec FOV x 9/16
 HFOV = 2 * math.atan(math.tan(math.radians(69) / 2) * 9 / 16)  # ~42 deg; shortcut: from the spec, camera_info is empty
 CAM_X, CAM_Z = -0.06, 0.244  # camera from base_link (tf base_link -> oakd_rgb_camera_optical_frame), looks straight ahead
@@ -476,6 +481,25 @@ class Bot(Node):
         k = 1.0 if self.amps is None else min(1.0, (now - self.bat_t) / 30.0)  # ~30 s average: the reading jumps
         self.amps = m.current if self.amps is None else self.amps + k * (m.current - self.amps)
         self.volts, self.ah, self.ah_full, self.bat_t = m.voltage, m.charge, m.capacity, now
+        self.bat_msg = m
+
+    def battery_health(self):
+        """Battery details for the page's battery drop-down (None until the base reports)."""
+        m = getattr(self, 'bat_msg', None)
+        if m is None:
+            return None
+        num = lambda v: v if isinstance(v, (int, float)) and math.isfinite(v) else None
+        design = num(m.design_capacity) if num(m.design_capacity) and m.design_capacity > 0.1 else DESIGN_AH
+        full, now_ah, v, a = num(m.capacity), num(m.charge), num(m.voltage), num(m.current)
+        soh = round(100 * full / design) if full and full > 0.1 else None
+        return {'soh': soh, 'grade': None if soh is None else 'good' if soh >= 80 else 'worn' if soh >= 60 else 'replace',
+                'full_ah': full and round(full, 2), 'design_ah': round(design, 2), 'design_spec': design == DESIGN_AH,
+                'ah': now_ah and round(now_ah, 2), 'wh_left': now_ah and round(now_ah * NOMINAL_V, 1),
+                'volts': v and round(v, 2), 'cell_v': v and round(v / CELLS, 2),
+                'cells': [round(c, 2) for c in m.cell_voltage if num(c)] if m.cell_voltage else [],
+                'amps': a and round(a, 2), 'watts': v and a and round(v * a, 1),
+                'temp': num(m.temperature) and round(m.temperature, 1), 'bms': BMS_HEALTH.get(m.power_supply_health),
+                'pi': pi_power()}
 
     def battery_eta(self):
         """(watts in (+) or out (-), minutes to full when charging / to empty otherwise) from /battery_state:
@@ -1006,6 +1030,18 @@ class Bot(Node):
 bot = None
 
 
+def pi_power():
+    """Raspberry Pi supply: 'ok' / 'undervoltage now' / 'undervoltage since boot' (firmware flags), None if unknown.
+    Undervoltage is what reboots / crashes a Pi when the motors pull hard on a low battery."""
+    try:
+        with open('/sys/devices/platform/soc/soc:firmware/get_throttled') as f:
+            t = int(f.read().strip(), 16)
+    except (OSError, ValueError):
+        return None
+    return 'undervoltage now' if t & 0x1 else 'undervoltage since boot' if t & 0x10000 else \
+        'throttled since boot' if t & 0x40000 else 'ok'
+
+
 def cpu_governor(g):
     """Pi CPU clock policy: 'powersave' (600 MHz) in standby, 'ondemand' otherwise. Needs the root helper
     /usr/local/bin/tb4-cpufreq + a sudoers line (README); without them it just logs and carries on."""
@@ -1113,7 +1149,8 @@ class H(BaseHTTPRequestHandler):
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'returning': bot.returning, 'standby': bot.standby,
-                                               'crumbs': len(bot.trail.pts), 'run': bot.run_info}), 'application/json')
+                                               'crumbs': len(bot.trail.pts), 'run': bot.run_info,
+                                               'bat': bot.battery_health()}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz

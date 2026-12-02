@@ -7,6 +7,12 @@ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;paddin
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 h1{font-size:20px;margin:0 auto 0 0}
 .badge.wake{border:0;color:inherit;cursor:pointer;background:#5e35b1}
+.batwrap{position:relative;outline:none}
+.batpop{display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:300px;padding:10px 12px;
+  background:#1d1f23;border:1px solid #3a3d44;border-radius:10px;font-size:13px;box-shadow:0 6px 20px #0008}
+.batwrap:hover .batpop,.batwrap:focus-within .batpop{display:block}
+.batpop table{border-collapse:collapse;width:100%}.batpop td{padding:2px 0;white-space:nowrap}.batpop td+td{text-align:right;padding-left:14px}
+.batpop .g{color:#66bb6a}.batpop .w{color:#ffa726}.batpop .b{color:#ef5350}.batpop .m{color:#999;font-size:12px}
 .badge{padding:4px 10px;border-radius:999px;background:var(--lvl,#333);font-size:14px;white-space:nowrap}
 .ok{--lvl:#1e6b3a}.warn{--lvl:#8a6d00}.bad{--lvl:#9b2222}
 /* charging: blue around the bolt, sweeping into the battery-level colour */
@@ -94,7 +100,8 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
   <h1>TurtleBot 4</h1>
   <span id="link" class="badge">connecting...</span>
   <span id="dk" class="badge">dock: ?</span>
-  <span id="bat" class="badge">battery: ?</span>
+  <span class="batwrap" tabindex="0" aria-label="battery details"><span id="bat" class="badge">battery: ?</span>
+    <div class="batpop" id="batpop">waiting for the base...</div></span>
   <button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
   <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
 </header>
@@ -406,6 +413,30 @@ const refresh = () => { poll(); loadTargets(); loadCfg(); };
 loadTargets();
 
 const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' + (cls || ''); };
+// battery drop-down (hover / tap the battery badge): health and the numbers behind it
+const batPop = i => {
+  const b = i.bat, el = $('batpop');
+  if (!b) { el.textContent = 'waiting for the base...'; return; }
+  const row = (k, v, c) => `<tr><td>${k}</td><td class="${c || ''}">${v == null ? '\u2014' : v}</td></tr>`;
+  const cls = {good: 'g', worn: 'w', replace: 'b'};
+  const cell = b.cell_v == null ? null : `${b.cell_v} V/cell`;
+  const cellc = b.cell_v == null ? '' : b.cell_v < 3.3 ? 'b' : b.cell_v < 3.5 ? 'w' : 'g';
+  const temp = b.temp == null ? null : `${b.temp} \u00b0C`;
+  const tempc = b.temp == null ? '' : b.temp > 45 || b.temp < 0 ? 'b' : b.temp > 40 ? 'w' : 'g';
+  const pic = {ok: 'g', 'undervoltage now': 'b', 'undervoltage since boot': 'w', 'throttled since boot': 'w'}[b.pi] || '';
+  el.innerHTML = '<table>' +
+    row('Health', b.soh == null ? null : `${b.soh}% \u00b7 ${b.grade}`, cls[b.grade]) +
+    row('Holds', b.full_ah == null ? null : `${b.full_ah} of ${b.design_ah} Ah${b.design_spec ? '*' : ''}`) +
+    row('Charge', b.ah == null ? null : `${i.battery}% \u00b7 ${b.ah} Ah \u00b7 ${b.wh_left} Wh`) +
+    row('Voltage', b.volts == null ? null : `${b.volts} V \u00b7 ${cell}`, cellc) +
+    (b.cells.length ? row('Cells', b.cells.join(' / ') + ' V') : '') +
+    row(b.amps > 0 ? 'Charging' : 'Drawing', b.amps == null ? null : `${Math.abs(b.amps)} A \u00b7 ${Math.abs(b.watts)} W`) +
+    row('Temperature', temp, tempc) +
+    (b.bms ? row('Battery reports', b.bms, b.bms === 'good' ? 'g' : 'b') : '') +
+    row('Pi power supply', b.pi, pic) + '</table>' +
+    '<div class="m">Health = charge it holds when full / when new; Li-ion is worn out below 80%. ' +
+    'Cells: 4.2 V full, 3.0 V empty.' + (b.design_spec ? ' *new: 1.8 Ah (Create3 spec, 26 Wh).' : '') + '</div>';
+};
 const poll = () => get('/api/info').then(r => r.json()).then(i => {
   set($('link'), 'online', 'ok');
   set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
@@ -414,6 +445,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   const eta = i.eta_min == null ? '' : ` \u00b7 ${i.watts > 0 ? '+' : ''}${i.watts} W \u00b7 ${i.watts > 0 ? 'full in' : 'left'} ~${hm(i.eta_min)}`;
   set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%') + eta,
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
+  batPop(i);
   $('dock').disabled = i.docked === true;
   $('wake').hidden = !i.standby;
   $('undock').disabled = i.docked === false;
