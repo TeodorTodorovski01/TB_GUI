@@ -7,9 +7,24 @@ Runs on the robot from `/home/ubuntu/webui` via `tb4web.service` (`start.sh`). P
 ## Robot-side setup this needs
 
 - **Fast DDS over UDP**: `start.sh` sets `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (shared memory delivered no data on this Pi).
+- **Camera auto exposure**: `r_set_man_exposure: false` in
+  `/opt/ros/jazzy/share/turtlebot4_bringup/config/oakd_pro.yaml` (was fixed 33 ms / ISO 1600, washed out in bright
+  rooms; that version saved next to it as `oakd_pro.yaml.manual-exposure`). Also reset by an `apt upgrade`.
 - **Bumpers / cliffs / lifted**: uncomment `hazard_detection` and `kidnap_status` in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/republisher.yaml`, then `sudo systemctl restart turtlebot4`.
   An `apt upgrade` of `turtlebot4_bringup` resets this file. Original saved on the robot as `~/republisher.yaml.orig`.
+
+## Light adaptation
+
+The camera auto-exposes and auto white-balances; the driver doesn't publish the exposure/ISO it picked, so the
+robot measures the result in the picture (`vision.Light`, smoothed over ~1 s):
+- **Colour cast**: the least coloured 30 % of the picture (walls, floor) should be grey; the gains that make it grey
+  are applied to every frame (grey-world white balance). Close-ups that fill the view don't move it.
+- **Brightness**: scene median brightness vs the one saved at calibration (`ref_v`) scales the colour mode's
+  brightness band (x0.5..2); a brighter, washed-out picture also lowers the colour-strength minimum (not below 45).
+
+The page shows both live under *Find object*. Calibrations from before this have no `ref_v`: no brightness scaling
+until recalibrated.
 
 ## Detection modes and saved targets
 

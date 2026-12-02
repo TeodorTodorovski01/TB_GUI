@@ -48,9 +48,8 @@ class Bot(Node):
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.last, self.moving = 0.0, False
         self.create_timer(0.1, self.watchdog)
-        self.bridge, self.frame, self.scan = CvBridge(), None, None
-        self.create_subscription(Image, '/oakd/rgb/preview/image_raw',
-                                 lambda m: setattr(self, 'frame', self.bridge.imgmsg_to_cv2(m, 'bgr8')), qos_profile_sensor_data)
+        self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
+        self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
@@ -74,6 +73,17 @@ class Bot(Node):
         self.status = 'calibrated - press Search' if self.calibrated else 'not calibrated - press Calibrate'
         threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
+
+    def on_image(self, m):
+        f = self.bridge.imgmsg_to_cv2(m, 'bgr8')
+        self.light.update(f)
+        self.frame = self.light.apply(f)  # colour-corrected: everything (view, calibration, both detectors) uses this
+
+    @property
+    def light_k(self):
+        """Scene brightness now / at calibration (1 = same light, or calibrated before this existed)."""
+        ref = (self.cfg or {}).get('ref_v')
+        return clamp(self.light.bright / ref, 0.5, 2.0) if ref and self.light.bright else 1.0
 
     def on_scan(self, m):
         self.scan = m
@@ -165,7 +175,8 @@ class Bot(Node):
             self.samples.pop()
             return 'no clear colour in the green square - move the object closer so it fills it'
         # live preview after every shot; keeps the user's shape/size settings from before
-        self.cfg = {**DEFAULTS, **(self.cfg or {}), **vision.to_cfg(r)}
+        self.cfg = {**DEFAULTS, **(self.cfg or {}), **vision.to_cfg(r),
+                    'ref_v': round(sum(map(vision.brightness, self.samples)) / len(self.samples), 1)}
         self.shape = vision.learn_shape(self.samples, r)
         self.names['color'] = None
         if len(self.samples) < SHOTS:
@@ -191,7 +202,7 @@ class Bot(Node):
 
     @property
     def ranges(self):
-        return vision.to_ranges(self.cfg) if self.cfg else None
+        return vision.to_ranges(self.cfg, self.light_k) if self.cfg else None
 
     def save(self):
         with open(CALIB, 'w') as f:
@@ -444,6 +455,8 @@ class H(BaseHTTPRequestHandler):
                                                'shots': len(bot.samples), 'calibrated': bot.calibrated,
                                                'mode': bot.det_mode, 'name': bot.names.get(bot.det_mode), 'nn_ok': nn.ok,
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
+                                               'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
+                                                         'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'returning': bot.returning,
                                                'crumbs': len(bot.trail.pts)}), 'application/json')
         if u.path == '/api/settings':

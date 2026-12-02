@@ -13,6 +13,40 @@ def crop_box(bgr):
 MIN_S = 60  # pixels below this saturation are grey/white/black: background, glare, shadow - never the target
 
 
+def brightness(bgr):
+    """Scene brightness: median V of the picture."""
+    return float(np.median(cv2.cvtColor(bgr[::4, ::4], cv2.COLOR_BGR2HSV)[..., 2]))
+
+
+class Light:
+    """What auto exposure / auto white balance did to the picture, measured from the picture itself (the OAK-D
+    driver doesn't publish exposure or ISO), smoothed over ~1 s:
+    - colour cast: the least coloured surfaces (walls, floor) should come out grey; gains that make them grey go on
+      every frame (grey-world white balance), so a lamp's colour or a white-balance jump doesn't move the hue
+    - brightness: the scene's median V, compared with calibration to scale the brightness thresholds"""
+    RATE = 0.05  # per frame, camera runs 30 fps
+
+    def __init__(self):
+        self.gain, self.bright = np.ones(3, np.float32), None
+
+    def update(self, bgr):
+        sm = bgr[::4, ::4]
+        hsv = cv2.cvtColor(self.apply(sm), cv2.COLOR_BGR2HSV).reshape(-1, 3)  # judged after the current fix
+        ok = (hsv[:, 2] > 40) & (hsv[:, 2] < 245)  # not too dark, not clipped
+        if ok.mean() > 0.3:
+            # grey = the least coloured 30 % of the picture (a fixed cut-off misses walls under a strong lamp cast);
+            # if even those are strongly coloured it's a close-up of the object: leave the fix alone
+            cut = np.percentile(hsv[ok, 1], 30)
+            if cut < 130:
+                m = sm.reshape(-1, 3)[ok & (hsv[:, 1] <= cut)].astype(np.float32).mean(0) + 1
+                self.gain += self.RATE * (np.clip(m.mean() / m, 0.6, 1.6) - self.gain)
+        b = float(np.median(cv2.cvtColor(sm, cv2.COLOR_BGR2HSV)[..., 2]))
+        self.bright = b if self.bright is None else self.bright + self.RATE * (b - self.bright)
+
+    def apply(self, bgr):
+        return cv2.transform(bgr, np.diag(self.gain))  # uint8 in, saturating uint8 out
+
+
 def hsv_range(samples):
     """samples: list of BGR box crops -> list of (lo, hi) HSV ranges (red wraps hue 0/180, so maybe two),
     or None if the box holds no clearly coloured object."""
@@ -57,8 +91,13 @@ def to_cfg(ranges):
     return {'h_from': h_from, 'h_to': h_to, 's_min': lo[1], 's_max': hi[1], 'v_min': lo[2], 'v_max': hi[2]}
 
 
-def to_ranges(c):
-    lo, hi = [c['s_min'], c['v_min']], [c['s_max'], c['v_max']]
+def to_ranges(c, k=1.0):
+    """k = scene brightness now / at calibration. The object gets brighter and darker with the scene, so the
+    brightness band scales with k; a brighter (washed-out) picture also has weaker colours, so the colour-strength
+    minimum drops with it (never below ~45 or white walls come back). k = 1: settings as they are."""
+    v = lambda x: x if x >= 255 else int(min(255, round(x * k)))
+    s_min = c['s_min'] if k <= 1 else max(min(c['s_min'], 45), int(round(c['s_min'] / k)))
+    lo, hi = [s_min, v(c['v_min'])], [c['s_max'], v(c['v_max'])]
     if c['h_from'] <= c['h_to']:
         return [([c['h_from']] + lo, [c['h_to']] + hi)]
     return [([c['h_from']] + lo, [179] + hi), ([0] + lo, [c['h_to']] + hi)]

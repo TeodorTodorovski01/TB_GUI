@@ -118,6 +118,7 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
     </div>
     <button id="find" disabled>2. Search</button>
     <p class="hint" id="findhint">Calibrate first.</p>
+    <p class="hint" id="light" title="Camera runs auto exposure + auto white balance; the robot measures the result and adapts"></p>
     <div id="saved">
       <div class="row"><input id="tname" maxlength="40" placeholder="Name it, e.g. orange ball" aria-label="target name"><button id="tsave">Save</button></div>
       <h3>Colour targets</h3><table id="tb_color"></table>
@@ -282,6 +283,9 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   if (a !== active) { active = a; drawTargets(); }
   $('tgt').textContent = !i.calibrated ? '' : i.name ? `\u2014 ${i.name}` : '\u2014 unsaved';
   $('tsave').disabled = !i.calibrated || i.searching;
+  const L = i.light, g = L.gain;
+  $('light').textContent = `Light: brightness ${L.bright}` + (L.ref && mode === 'color' ? ` (calibrated at ${Math.round(L.ref)}, thresholds \u00d7${L.k})` : '') +
+    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}`;
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
   $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :

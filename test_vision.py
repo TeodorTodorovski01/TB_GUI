@@ -61,4 +61,36 @@ assert vision.detect(with_rect(60, 60), ranges, shape, tol=0.3) is None
 assert vision.detect(with_rect(60, 60), ranges, shape, tol=3.0) is not None
 # grey object -> no colour to learn
 assert vision.hsv_range([vision.crop_box(on_wall((128, 128, 128), 125, 40))]) is None
+# --- light adaptation
+# dark room (auto exposure maxed out): whole picture at 40 % -> calibrated brightness band misses the ball,
+# scaling it by brightness now / at calibration finds it again
+frames = [on_wall(RED, 125, 40) for _ in range(4)]
+c = vision.to_cfg(vision.hsv_range([vision.crop_box(f) for f in frames]))
+ref = vision.brightness(frames[0])
+dark = (on_wall(RED, 60, 30) * 0.4).astype(np.uint8)
+assert vision.detect(dark, vision.to_ranges(c)) is None, 'test needs the dark ball to fail unadapted'
+k = vision.brightness(dark) / ref
+assert 0.3 < k < 0.5, k
+assert vision.detect(dark, vision.to_ranges(c, k))[0] < -0.3, 'not found in the dark'
+assert vision.detect((wall() * 0.4).astype(np.uint8), vision.to_ranges(c, k)) is None, 'dark wall matched'
+# washed out (k > 1): colour-strength minimum drops, but not to where white walls match
+assert vision.to_ranges(c, 2.0)[0][0][1] >= 45 and vision.detect(wall(), vision.to_ranges(c, 2.0)) is None
+assert vision.to_cfg(vision.to_ranges(c, 1.0)) == c
+# colour cast: calibrated orange under neutral light, searched under a bluish lamp (B x1.3, R x0.7) -> hue moves
+# out of the band; the grey-world fix (walls are grey) brings it back
+OR = (40, 140, 240)
+neutral = lambda cx: (lambda img: (cv2.circle(img, (cx, 125), 30, OR, -1), img)[1])(np.full((250, 250, 3), 150, np.uint8))
+r = vision.hsv_range([vision.crop_box(neutral(125)) for _ in range(4)])
+cast = lambda img: cv2.transform(img, np.diag([1.3, 1.0, 0.7]).astype(np.float32))
+assert vision.detect(cast(neutral(200)), r) is None, 'test needs the cast to break detection'
+light = vision.Light()
+for _ in range(100):  # ~3 s of frames
+    light.update(cast(neutral(200)))
+fixed = light.apply(cast(neutral(200)))
+assert np.ptp(fixed[5, 5].astype(int)) <= 6, fixed[5, 5]  # wall grey again
+assert vision.detect(fixed, r)[0] > 0.4, 'not found after the colour fix'
+# a close-up that fills the view (little grey) must not drag the colour fix around
+before = light.gain.copy()
+light.update(np.full((250, 250, 3), OR, np.uint8))
+assert np.allclose(light.gain, before)
 print('ok')
