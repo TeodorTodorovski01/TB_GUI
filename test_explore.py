@@ -59,4 +59,25 @@ for k in np.arange(0.5, 2.6, 0.05):
 r = t.route(3.0, 3.0, m.clear)
 assert any(abs(p[0] - 3.0) < 0.31 and p[1] < 0.6 for p in r), r  # passes near the corner (3, 0)
 assert all(m.clear(a, b) for a, b in zip([(3.0, 3.0)] + r, r)), 'route crosses the wall'
+# loop cut: out 0 -> 3 m, back to 1.2 m -> trail is the crumbs up to ~1.2 m, then grows again from there
+t = explore.Trail((0.0, 0.0))
+for x in list(np.arange(0, 3.01, 0.05)) + list(np.arange(3.0, 1.19, -0.05)):
+    t.add(x, 0.0)
+assert len(t.pts) <= 6 and max(p[0] for p in t.pts) < 1.5, t.pts
+for y in np.arange(0, 1.01, 0.05):
+    t.add(1.2, y)
+assert all(math.hypot(a[0] - b[0], a[1] - b[1]) < 0.45 for a, b in zip(t.pts, t.pts[1:])), 'gap in trail'
+# a wall between the old and new crumb: no cut
+t = explore.Trail((0.0, 0.0))
+for x in np.arange(0, 3.01, 0.05):
+    t.add(x, 0.0, lambda p, q: False)
+n = len(t.pts)
+t.add(0.6, 0.2, lambda p, q: False)
+assert len(t.pts) == n + 1
+# unvisited open direction beats a longer visited one
+m = explore.Map()
+for x in np.arange(0, 3, 0.1):
+    m.update((x, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
+a = m.pick_heading((0.0, 0.0, 0.0), lambda a: 3.0 if abs(a) < 0.1 else 1.0)
+assert abs(a) > 0.1, a
 print('ok')

@@ -27,6 +27,8 @@ SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
 BODY = 0.21              # m, LiDAR centre to the robot's front edge (LiDAR 4 cm behind centre + 17 cm Create3 radius)
 RETURN_CLEAR = BODY + 0.10  # way home counts as blocked when something is 10 cm from the bumper
+CONE = math.radians(25)  # LiDAR half-width for "is it open ahead": same when picking and driving, so picks never stall
+SPOT_GAP = 1.0           # m, no new 360 look-around within this of an earlier one in the same search
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
           'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
@@ -46,7 +48,7 @@ class Bot(Node):
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw',
                                  lambda m: setattr(self, 'frame', self.bridge.imgmsg_to_cv2(m, 'bgr8')), qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
-        self.pose, self.map, self.mode = None, explore.Map(), 'spin'  # pose = (x, y, yaw) from /odom
+        self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
@@ -73,7 +75,7 @@ class Bot(Node):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         self.pose = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
         if self.docked is False:
-            self.trail.add(p.x, p.y)  # breadcrumbs while off the dock
+            self.trail.add(p.x, p.y, self.map.clear)  # breadcrumbs while off the dock
 
     def on_dock(self, m):
         if self.docked and not m.is_docked and self.pose:  # just left the dock: new trail starts here
@@ -245,8 +247,9 @@ class Bot(Node):
         self.drive(min(0.2, 0.5 * d + 0.05), clamp(1.5 * e, -0.6, 0.6))
 
     def _search_step(self):
-        """Target in view: drive to it. Otherwise explore: spin 360 (camera looks around), pick the most open,
-        least visited direction on the map, turn, drive up to 1 m, repeat. Bumps/cliffs: back off, pick again."""
+        """Target in view: drive to it. Otherwise explore: spin 360 (camera looks around), pick the direction with
+        the most unvisited ground, drive as far as it is open (<= 3 m), spin again only at new spots.
+        Bumps/cliffs: back off, pick again."""
         now = time.monotonic()
         if now - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
             return self.stop_search('connection lost - stopped')
@@ -275,30 +278,33 @@ class Bot(Node):
         x, y, yaw = self.pose
         if self.mode == 'track':  # just lost the target: look around, turning toward where it was last seen
             self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
-        if self.mode == 'spin':
+        if self.mode == 'spin':  # one 360 per spot: the camera sees all around, then the LiDAR picks the way
             self.spun += abs(explore.angle_diff(yaw, self.last_yaw))
             self.last_yaw = yaw
             if self.spun < 2 * math.pi:
                 self.status = 'searching: looking around'
                 return self.drive(0.0, 0.5 * self.turn)
+            self.spots.append((x, y))
             self.mode = 'pick'
         if self.mode == 'pick':
-            a = self.map.pick_heading(self.pose, lambda b: self.lidar(b, math.radians(15)))
+            a = self.map.pick_heading(self.pose, lambda b: self.lidar(b, CONE))
             if a is None:
                 return self.stop_search('boxed in - stopped')
-            self.goal_yaw, self.mode = yaw + a, 'turn'
+            # drive as far as it is open in that direction (up to LEG_MAX), the camera watches ahead on the way
+            self.goal_yaw, self.leg_len, self.mode = yaw + a, min(self.lidar(a, CONE), explore.LEG_MAX), 'turn'
         if self.mode == 'turn':
             e = explore.angle_diff(self.goal_yaw, yaw)
             if abs(e) > 0.1:
                 self.status = 'searching: turning to open space'
                 return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
-            self.mode, self.leg, self.until = 'drive', (x, y), now + 12.0
-        # drive: up to 1 m, stop early if anything is close in front (LiDAR) or it takes too long
-        if math.hypot(x - self.leg[0], y - self.leg[1]) > 1.0 or now > self.until or self.lidar(0.0, math.radians(25)) < 0.45:
-            self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
+            self.mode, self.leg, self.until = 'drive', (x, y), now + self.leg_len / 0.15 + 5.0
+        # drive: until the leg is done, something is close in front (LiDAR) or it takes too long
+        if math.hypot(x - self.leg[0], y - self.leg[1]) > self.leg_len or now > self.until or self.lidar(0.0, CONE) < 0.45:
+            near = any(math.hypot(x - sx, y - sy) < SPOT_GAP for sx, sy in self.spots)
+            self.mode, self.spun, self.last_yaw = ('pick' if near else 'spin'), 0.0, yaw
             return self.drive(0.0, 0.0)
         self.status = 'searching: exploring'
-        self.drive(0.15, 0.0)
+        self.drive(0.15, clamp(1.5 * explore.angle_diff(self.goal_yaw, yaw), -0.3, 0.3))  # hold the heading
 
     def drive(self, x, z):
         m = TwistStamped()
@@ -368,7 +374,7 @@ class H(BaseHTTPRequestHandler):
             if bot.docked:
                 return self.reply(409, 'undock first')
             with bot.lock:
-                bot.mode, bot.spun, bot.last_yaw = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0
+                bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
                 bot.searching, bot.status = True, 'searching...'
             return self.reply(200, bot.status)
         if u.path == '/api/home':

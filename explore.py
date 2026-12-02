@@ -5,6 +5,8 @@ import numpy as np
 
 RES, SIZE = 0.1, 200  # 10 cm cells, 20 x 20 m around the first pose
 VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240 px
+LEG_MAX = 3.0         # m, longest exploring leg (LiDAR says how far is open, up to this)
+MIN_FREE = 0.75       # m, a direction needs this much room (drive stops 0.45 m from things, so legs are >= 0.3 m)
 
 
 class Map:
@@ -51,18 +53,19 @@ class Map:
         return True
 
     def pick_heading(self, pose, open_dist):
-        """Direction to explore (rad, robot frame, + = left): open on the LiDAR and least visited.
+        """Direction to explore (rad, robot frame, + = left): the most metres of not-yet-visited ground.
         open_dist(angle) -> free distance in that direction. None if every direction is blocked."""
         x, y, th = pose
         best = None
         for k in range(12):
             a = -math.pi + k * math.pi / 6
-            free = min(open_dist(a), 2.0)
-            if free < 0.6:
+            free = min(open_dist(a), LEG_MAX)
+            if free < MIN_FREE:
                 continue
             cells = [self.cell(x + d * math.cos(th + a), y + d * math.sin(th + a)) for d in np.arange(0.4, free, RES)]
             seen = np.mean([self.visited[c] for c in cells if c] or [1.0])
-            score = free - 1.5 * seen + (0.2 if abs(a) < 0.6 else 0.0)  # small bias to keep going forward
+            # unvisited metres first, a little for open room, a little to keep going forward
+            score = free * (1 - seen) + 0.2 * free + (0.2 if abs(a) < 0.6 else 0.0)
             if best is None or score > best[0]:
                 best = (score, a)
         return best and best[1]
@@ -100,9 +103,18 @@ class Trail:
     def __init__(self, start=None):
         self.pts = [start] if start else []
 
-    def add(self, x, y):
-        if not self.pts or math.hypot(x - self.pts[-1][0], y - self.pts[-1][1]) >= self.STEP:
+    def add(self, x, y, clear=None):
+        """New crumb every STEP m. Back near an older crumb (drove a loop / came back): cut the loop, so the trail
+        stays the shortest crumb path to the dock (at 30, back near 12 -> trail is 0..12). clear(p, q) -> bool
+        stops a cut through a thin wall."""
+        if self.pts and math.hypot(x - self.pts[-1][0], y - self.pts[-1][1]) < self.STEP:
+            return
+        k = next((k for k, p in enumerate(self.pts[:-1]) if math.hypot(x - p[0], y - p[1]) < self.STEP
+                  and (clear is None or clear(p, (x, y)))), None)
+        if k is None:
             self.pts.append((x, y))
+        else:
+            self.pts = self.pts[:k + 1]  # new list, not in-place: the web threads read pts while drawing
 
     def route(self, x, y, clear):
         """Way back from (x, y): from each point jump to the crumb nearest the start that has a clear straight
