@@ -78,6 +78,8 @@ class Bot(Node):
     def on_dock(self, m):
         if self.docked and not m.is_docked and self.pose:  # just left the dock: new trail starts here
             self.trail = explore.Trail(self.pose[:2])
+        elif m.is_docked and self.docked is False:  # just docked: trail done
+            self.trail, self.route = explore.Trail(), []
         self.docked = m.is_docked
 
     def start_return(self, msg):
