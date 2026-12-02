@@ -64,13 +64,23 @@ Name a calibration and *Save* it: it goes into the Colour or Neural-net table (`
    distance to every reachable spot. Spread-out candidates with the most unchecked floor are scored by what a
    look-around there would really see (wall-stopped rays), minus 1 m2 per metre of driving. Only spots within
    **3 m of driving**, unless nothing near is worth it. The path is cut down to its corners (green line).
-4. Drive there (see Movement). While driving, every 2 s: the path is re-planned on the latest map, and the goal is
-   dropped if the camera already checked it on the way. Goal unreachable, blocked 3 s or no progress for 10 s:
-   banned for 60 s and a new one is planned - it never re-plans in a loop.
+4. Drive there (see Movement). **The goal stays until reached** - no switching to a "better" spot on the way. The
+   route only changes when it is blocked: checked against the map every 1 s, or nothing open for 3 s, or no
+   progress for 15 s -> new route to the same goal. Unreachable, or the 3rd re-route: goal banned for 60 s, new plan.
 5. Nothing reachable left with more than 0.3 m2 unchecked: "searched everywhere - not found", return to the dock.
 
-Sim (4 x 4 m room with a box and a half wall): 8 look-arounds, 9 plans, 94 % checked in ~3 min, no bumps.
-The old version re-planned 311 times in 3 min without moving when it faced a wall after a look-around.
+Sim (4 x 4 m room with a box, a half wall, a person walking across): 12 look-arounds, 11 goals, 12 plans, 93 %
+checked in ~4.5 min, no bumps. Earlier versions re-planned 311 times in 3 min standing still (facing a wall), then
+switched goal every 2 s (map flicker + dropping goals the camera had seen on the way).
+
+## Map memory: people fade, furniture stays
+
+Two layers, like the short/long-term costmaps in real robots:
+- **Now** (orange on the map): what the LiDAR hits; each clear look through a cell takes it back down, so a person
+  walking by is gone ~2 s after they left.
+- **Fixed** (white): a cell occupied ~4 s in a row (30 scans) becomes permanent - chair, table, wall. Remembered out
+  of LiDAR range and out of sight; only removed after ~5 s of clear looks through it (40 scans), e.g. a chair that
+  was moved, or a person who stood still and then left. Bump / cliff / very close IR spots are permanent too.
 
 ## Movement (search and return)
 

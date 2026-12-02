@@ -583,24 +583,23 @@ class Bot(Node):
                 msg = 'searched everywhere it can reach - not found'
                 return self.start_return(msg + ', returning to dock') or self.stop_search(msg)
             self.path, self.goal, self.mode, self.replan_t = path, goal, 'go', now + 2.0
-            self.prog, self.blocked = (now, (x, y)), None
+            self.prog, self.blocked, self.reroutes = (now, (x, y)), None, 0
             self.status = f'searching: going to look at {gain:.1f} m\u00b2 not checked yet'
             return
-        # go: drive the planned path. The path is re-planned on the latest map every 2 s while driving (so new
-        # obstacles / people who left change it), and given up when the camera has already checked that spot on the
-        # way, when it gets nowhere for 10 s or when blocked for 3 s (banned for 60 s, so it isn't picked again).
+        # go: drive to the chosen goal. The goal stays until it is reached (no switching on the way); the route only
+        # changes when it is blocked: checked on the map every 1 s, or the local steering finds nothing open for 3 s.
+        # Then a new route to the same goal; none -> goal banned for 60 s, plan a new one.
         if now > self.replan_t:
-            self.replan_t = now + 2.0
-            p = self.map.route_to(self.pose, self.goal) if self.map.gain_at(self.goal) >= explore.DONE_GAIN else None
-            if p is None:
-                self.mode = 'plan'
-                return self.drive(0.0, 0.0)
-            self.path = p
+            self.replan_t = now + 1.0
+            if not self.map.path_clear(self.pose, self.path):
+                if not self.reroute(now, 'route blocked on the map'):
+                    return
         if math.dist((x, y), self.prog[1]) > 0.3:
             self.prog = (now, (x, y))
-        elif now - self.prog[0] > 10.0:
-            self.bans[self.goal], self.mode = now + 60.0, 'plan'
-            return self.drive(0.0, 0.0)
+        elif now - self.prog[0] > 15.0:
+            self.prog = (now, (x, y))
+            if not self.reroute(now, 'no progress'):
+                return
         while len(self.path) > 1 and math.hypot(self.path[0][0] - x, self.path[0][1] - y) < 0.3:
             self.path.pop(0)
         r = self.go_to(*self.path[0], SEARCH_V, 0.25)
@@ -613,10 +612,25 @@ class Bot(Node):
             self.blocked = self.blocked or now
             self.status = 'searching: way blocked, waiting a moment'
             if now - self.blocked > 3.0:
-                self.bans[self.goal], self.mode = now + 60.0, 'plan'
+                self.blocked = None
+                self.reroute(now, 'blocked')
         else:
             self.blocked = None
             self.status = f'searching: driving ({len(self.path)} waypoints left)'
+
+    def reroute(self, now, why):
+        """New route to the same goal. Unreachable, or the 3rd re-route for this goal: ban it, plan another.
+        False if the goal was given up."""
+        self.reroutes += 1
+        p = self.map.route_to(self.pose, self.goal) if self.reroutes <= 3 else None
+        if p is None:
+            self.bans[self.goal], self.mode = now + 60.0, 'plan'
+            self.drive(0.0, 0.0)
+            self.get_logger().info(f'search: gave up on goal ({why})')
+            return False
+        self.path = p
+        self.get_logger().info(f'search: new route to the same goal ({why})')
+        return True
 
     def drive(self, x, z, free_reverse=False):
         """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has

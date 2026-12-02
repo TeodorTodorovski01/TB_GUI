@@ -8,6 +8,8 @@ RES, SIZE = 0.1, 200  # 10 cm cells, 20 x 20 m around the first pose
 VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240 px
 HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes 1: a wall stays, a person who
                       # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
+STATIC_SCANS = 30     # occupied for this many scans in a row (~4 s) -> a fixed thing (chair, table, wall): permanent
+CLEAR_SCANS = 40      # a permanent cell only goes after the LiDAR saw clearly through it for this many scans (~5 s)
 FREE_INF = 3.0        # m, a beam with no return counts as open this far
 FREE_MAX = 5.0        # m: free space (and fading) only traced this far, in 10 cm steps - keeps a scan update cheap
 SEE_RANGE = 1.0       # m the camera counts as checked: small things are only reliably detected this close
@@ -24,6 +26,13 @@ class Map:
         self.free = np.zeros((SIZE, SIZE), bool)  # LiDAR has seen through it: floor that exists
         self.seen = np.zeros((SIZE, SIZE), bool)  # the camera has looked at it (this search)
         self.origin = None  # odom (x, y) at the map centre
+        # two layers, like long/short-term costmaps: hits = what the LiDAR sees now (people walking by fade in ~2 s);
+        # static = things that stayed put for STATIC_SCANS. Static cells are remembered when out of LiDAR range or
+        # out of sight, and only cleared after CLEAR_SCANS clear looks through them (someone who stood still, left)
+        self.static = np.zeros((SIZE, SIZE), bool)
+        self.occ_n = np.zeros((SIZE, SIZE), np.int32)  # scan number the cell became occupied (0 = it isn't)
+        self.sclear = np.zeros((SIZE, SIZE), np.uint8)  # clear looks through a static cell, in a row
+        self.n = 0  # scans so far
 
     def cell(self, x, y):
         if self.origin is None:
@@ -45,8 +54,19 @@ class Map:
         reach = np.where(ok, r - 1.5 * RES, np.where(np.isposinf(r), FREE_INF, 0.0))
         t = np.arange(RES, FREE_MAX, RES)
         on = t[None, :] < reach[:, None]
-        self.free |= self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
-        self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)
+        through = self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
+        hit = self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)
+        self.free |= through
+        self.n += 1
+        occ = self.hits >= 2
+        self.occ_n[~occ] = 0
+        self.occ_n[occ & (self.occ_n == 0)] = self.n
+        self.static |= occ & (self.n - self.occ_n >= STATIC_SCANS)
+        clear = through & ~hit & self.static  # looked through a fixed thing without hitting it
+        self.sclear[clear] = np.minimum(self.sclear[clear], 254) + 1
+        self.sclear[hit] = 0
+        gone = self.sclear >= CLEAR_SCANS
+        self.static[gone], self.sclear[gone] = False, 0
 
     def _add(self, xs, ys, d):
         """hits += d once per cell (clamped 0..CAP) for the odom points xs, ys."""
@@ -59,7 +79,7 @@ class Map:
         return m
 
     def walls(self):
-        return (self.hits >= 2) | self.bumps
+        return (self.hits >= 2) | self.static | self.bumps
 
     def mark_ahead(self, pose, d=0.25):
         """Bump / cliff: mark the spot in front of the robot as blocked."""
@@ -150,9 +170,21 @@ class Map:
         if g is None:
             return None
         dist, parent, walls = self._reach(pose, g)
-        if dist is None or dist[g] < 0:
+        if dist is None:
             return None
+        if dist[g] < 0:  # goal itself now too close to something: nearest reachable cell within 0.5 m of it
+            win = dist[max(0, g[0] - 5):g[0] + 6, max(0, g[1] - 5):g[1] + 6]
+            ii, jj = np.nonzero(win >= 0)
+            if not len(ii):
+                return None
+            k = np.argmin((ii - min(5, g[0])) ** 2 + (jj - min(5, g[1])) ** 2)
+            g = (max(0, g[0] - 5) + int(ii[k]), max(0, g[1] - 5) + int(jj[k]))
         return self._corners(pose, parent, g, walls)
+
+    def path_clear(self, pose, path):
+        """True while the remaining path doesn't run into anything on the map (robot width, no extra margin)."""
+        w, pts = self.walls(), [tuple(pose[:2])] + list(path)
+        return all(self.clear(a, b, 1, w) for a, b in zip(pts, pts[1:]))
 
     def gain_at(self, xy, walls=None):
         """m2 of floor the camera hasn't checked that a look-around at xy would see."""
@@ -202,12 +234,14 @@ class Map:
         return self._corners(pose, parent, g, walls), best[1], self.xy(g)
 
     def colours(self):
-        """Grid as BGR: dark = unknown, grey = floor (LiDAR), green = checked by the camera, blue = driven, white = wall."""
+        """Grid as BGR: dark = unknown, grey = floor (LiDAR), green = checked by the camera, blue = driven,
+        white = fixed obstacle (remembered), orange = something there now that hasn't stayed (a person walking by)."""
         img = np.full((SIZE, SIZE, 3), 35, np.uint8)
         img[self.free] = (55, 55, 55)
         img[self.seen] = (50, 105, 45)
         img[self.visited] = (110, 70, 30)
-        img[self.walls()] = (235, 235, 235)
+        img[self.hits >= 2] = (0, 140, 255)
+        img[self.static | self.bumps] = (235, 235, 235)
         return img
 
     def image(self, pose, trail=(), route=()):

@@ -40,8 +40,9 @@ def clearance(x, y, segs):
 clamp01 = lambda v: max(0.0, min(1.0, v))
 bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
-                            spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None)
-for name in ('explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view'):
+                            spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None,
+                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None))
+for name in ('reroute', 'explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view'):
     setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
 bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
 bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'returning', False), setattr(bot, 'status', msg), bot.drive(0, 0))
@@ -67,20 +68,30 @@ def tick(segs, dt=0.1):
     return c
 
 
-closest = math.inf
+closest, goals = math.inf, []
+walker = lambda t: [((-1.6 + 0.5 * (t - 30), -1.5), (-1.3 + 0.5 * (t - 30), -1.5))] if 30 < t < 36 else []  # person crosses
 for k in range(9000):  # up to 900 s: the search should finish by itself well before
     bot.explore_step(clock[0])
+    if bot.goal and (not goals or goals[-1] != bot.goal):
+        goals.append(bot.goal)
     if bot.returning:
         break
     assert bot.searching, bot.status
-    closest = min(closest, tick(SEGS))
+    closest = min(closest, tick(SEGS + walker(clock[0])))
+    if 50 < clock[0] < 50.1:
+        on = [bot.map.static[bot.map.cell(-1.5 + 0.1 * i, -1.5)] for i in range(25)]
+        assert not any(on), 'person walking by was remembered as an obstacle'
 spots = bot.spots
 print(f'look-arounds: {len(spots)} at {[(round(a, 1), round(b, 1)) for a, b in spots]}, {plans[0]} plans')
 checked = (bot.map.seen & bot.map.free).sum() / max(1, bot.map.free.sum())
 print(f'search finished after {clock[0]:.0f} s: "{bot.status}", camera checked {checked:.0%} of the floor')
 assert bot.returning and 'searched everywhere' in bot.status, bot.status
 assert checked > 0.85, checked
-assert plans[0] < 6 * len(spots) + 10, 'planning in a loop'  # the old bug: hundreds of plans, robot standing still
+print(f'{len(goals)} goals for {len(spots)} look-arounds')
+assert len(goals) <= len(spots) + 2, 'goal switching'  # each goal driven to and looked around at
+assert plans[0] < 2 * len(spots) + 5, 'planning in a loop'  # the old bug: hundreds of plans, robot standing still
+box = bot.map.cell(0.85, -0.65)
+assert bot.map.static[box[0] - 3:box[0] + 4, box[1] - 3:box[1] + 4].any(), 'the box should be on the map for good'
 # --- return home crumb by crumb; a person steps onto the way after 3 s and stays there
 docked = []
 bot.dock_c, bot.act = 'dock', lambda c, g: docked.append(c) or True
@@ -103,7 +114,7 @@ for k in range(4000):
 home = math.hypot(bot.pose[0], bot.pose[1])
 facing = abs(explore.angle_diff(math.atan2(-bot.pose[1], -bot.pose[0]), bot.pose[2]))
 print(f'return: started {far:.2f} m from the dock, docked after {clock[0] - t0:.0f} s at {home:.2f} m, facing error {facing:.2f} rad')
-assert docked and explore.Trail.DOCK_GAP - 0.2 < home < 1.0 and facing < 0.15
+assert docked and explore.Trail.DOCK_GAP - 0.3 < home < 1.0 and facing < 0.15  # crumb reached within 25 cm
 print(f'closest to anything: {closest:.2f} m (body radius {R}), last: {bot.status}')
 # drive view: a gap 1 m straight ahead is drawn as a red line in the middle columns of the camera picture
 fake = types.SimpleNamespace(gaps=lambda: [((1.0, 0.15), (1.0, -0.15))])

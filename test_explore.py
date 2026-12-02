@@ -106,7 +106,8 @@ for x in np.arange(0, 3.01, 0.05):
 n = len(t.pts)
 t.add(0.6, 0.2, lambda p, q: False)
 assert len(t.pts) == n + 1
-# person stands 1 m ahead for 5 s, then walks off: gone from the map within ~3 s; the wall behind stays
+# person stands 1 m ahead for 5 s (long enough to count as fixed), then walks off: gone after ~5 s of clear looks;
+# the wall behind stays
 def scan_ahead(d):
     r = np.full(N, 2.5)  # round room, wall 2.5 m away all around
     r[[int(round((b - LIDAR_YAW - AMIN) / INC)) % N for b in np.linspace(-0.05, 0.05, 5)]] = d
@@ -116,6 +117,9 @@ for _ in range(40):
     m.update((0.0, 0.0, 0.0), scan_ahead(1.0), AMIN, INC, LIDAR_YAW)
 assert m.walls()[100, 110] and not m.clear((0.0, 0.0), (2.0, 0.0))
 for _ in range(24):
+    m.update((0.0, 0.0, 0.0), scan_ahead(2.5), AMIN, INC, LIDAR_YAW)
+assert m.walls()[100, 110], 'stood still 5 s: kept a while longer'
+for _ in range(20):
     m.update((0.0, 0.0, 0.0), scan_ahead(2.5), AMIN, INC, LIDAR_YAW)
 assert not m.walls()[100, 110] and m.clear((0.0, 0.0), (1.8, 0.0)), 'person still on the map'
 assert m.walls()[100, 125] and m.walls()[125, 100] and m.walls()[100, 75], 'wall faded'
@@ -152,9 +156,48 @@ assert any(abs(a - 0.97) < 0.05 and abs(b - 0.2) < 0.05 for a, b in zip(fw, lf))
 # heading-up map: robot facing +y, an obstacle 1 m along +y is drawn straight above the centre; red line drawn
 m = explore.Map()
 m.cell(0.0, 0.0)
-m.hits[m.cell(0.0, 1.0)] = 15
+m.static[m.cell(0.0, 1.0)] = True  # a fixed obstacle: white
 img = m.image_up((0.0, 0.0, math.pi / 2), gaps=[((-1.0, 0.2), (-1.0, -0.15))])  # gap behind: keeps the checked pixel clear
 assert tuple(img[250 - 87, 250]) == (235, 235, 235), img[250 - 87, 250]  # cell centre 1.05 m (1 m ring is at 83 px)
 assert tuple(img[250, 250 - 87]) != (235, 235, 235)  # not off to the side
 assert (img[..., 2] > 200).sum() > 50  # red gap line + robot
 print('ok')
+
+# person vs chair: a person walking by fades, a chair that stays becomes permanent and is remembered out of sight
+def scan_with(obj):
+    """Ranges from (0, 0, yaw 0) with an obstacle at obj (x, y) (or none); everything else open."""
+    r = np.full(N, np.inf)
+    if obj:
+        a = math.atan2(obj[1], obj[0]) - LIDAR_YAW
+        i = int(round((a - AMIN) / INC)) % N
+        r[i - 2:i + 3] = math.hypot(*obj)
+    return r
+m = explore.Map()
+pose = (0.0, 0.0, 0.0)
+for k in range(10):  # person walks across 1.5 m ahead, ~1 scan per cell
+    m.update(pose, scan_with((1.5, -0.5 + 0.1 * k)), AMIN, INC, LIDAR_YAW)
+for _ in range(30):
+    m.update(pose, scan_with(None), AMIN, INC, LIDAR_YAW)
+assert not m.walls().any() and not m.static.any(), 'person walking by should be gone'
+for _ in range(40):  # chair 1.2 m ahead, there all along
+    m.update(pose, scan_with((1.2, 0.3)), AMIN, INC, LIDAR_YAW)
+c = m.cell(1.2, 0.3)
+near = lambda g: g[c[0] - 1:c[0] + 2, c[1] - 1:c[1] + 2].any()  # the chair sits on a cell border
+assert near(m.static), 'chair should be permanent'
+m.update((0.0, -6.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)  # drove away: out of range
+for _ in range(100):
+    m.update((0.0, -6.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
+assert near(m.walls()), 'chair out of range must stay on the map'
+for _ in range(10):  # back, chair moved away: a few clear looks are not enough...
+    m.update(pose, scan_with(None), AMIN, INC, LIDAR_YAW)
+assert near(m.walls())
+for _ in range(40):  # ...5 s of clear looks are
+    m.update(pose, scan_with(None), AMIN, INC, LIDAR_YAW)
+assert not near(m.walls()), 'moved chair should go after ~5 s of clear looks'
+# goal kept, route only changes when blocked
+m = room()
+r = m.route_to((0.5, -1.0, 0.0), (3.0, -1.0))
+assert m.path_clear((0.5, -1.0, 0.0), r)
+m.static[m.cell(*r[0])] = True  # something appears on the route
+assert not m.path_clear((0.5, -1.0, 0.0), r)
+print('static map ok')
