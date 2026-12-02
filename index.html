@@ -46,6 +46,16 @@ body.calib #calpanel{display:block}
 #swatch{height:12px;border-radius:6px;margin:6px 0}
 .dots{font-size:22px;letter-spacing:4px;color:#3f3}
 #find{background:#1565c0;width:100%;margin-top:8px}
+.seg{display:flex;gap:4px;margin-bottom:8px}.seg button{flex:1;padding:8px}.seg button.on{background:#1565c0}
+body.nn .only-color, body:not(.nn) .only-nn{display:none}
+#saved{margin-top:12px;border-top:1px solid #333;padding-top:8px}
+#saved h3{font-size:14px;margin:10px 0 4px}
+#saved input{flex:2;font-size:16px;padding:8px;border-radius:8px;border:1px solid #444;background:#111;color:#eee;min-width:0}
+#saved table{width:100%;border-collapse:collapse;font-size:15px}
+#saved td{padding:4px 2px;border-top:1px solid #2a2a2a}#saved td:first-child{width:100%;word-break:break-word}
+#saved td button{padding:6px 10px;font-size:14px}
+#saved tr.active td:first-child{color:#3f3;font-weight:bold}
+#saved .empty{color:#777;font-size:13px}
 @media (max-width:560px){.cards{grid-template-columns:1fr}.views{grid-template-columns:1fr 1fr}}
 </style></head><body>
 
@@ -88,20 +98,31 @@ body.calib #calpanel{display:block}
   </div>
 
   <div class="card">
-    <h2>Find object</h2>
-    <button id="cal" style="width:100%">1. Calibrate</button>
+    <h2>Find object <span class="hint" id="tgt"></span></h2>
+    <div class="seg" id="modes"><button data-m="color">Colour</button><button data-m="nn">Neural net</button></div>
+    <button id="cal" style="width:100%">1. Calibrate (or load a saved target below)</button>
     <div id="calpanel">
-      <p class="hint">Put the object inside the <b style="color:#3f3">green square</b> so it fills it.
+      <p class="hint only-nn">Put the object inside the <b style="color:#3f3">green square</b>. The neural net knows
+        80 everyday things (sports ball, orange, apple, bottle, cup, ...): <b style="color:#4af">blue boxes</b> show what it
+        recognises. Take 4 shots from different sides; it also learns the object's colours so it picks <i>your</i> one.
+        On the video: <b style="color:#f44">red</b> = target, <b style="color:#fa0">orange</b> = another match,
+        <b style="color:#aaa">grey</b> = right kind of object, wrong colours. Small or far objects: use Colour mode.</p>
+      <p class="hint only-color">Put the object inside the <b style="color:#3f3">green square</b> so it fills it.
         Keep the <b>whole object</b> on screen (its shape is learned too).
         Take 4 shots: near, far, from the side, other light. The mask should show the object white.
         On the video: <b style="color:#f44">red</b> = target, <b style="color:#fa0">orange</b> = another match,
         <b style="color:#aaa">grey</b> = right colour, wrong shape.</p>
       <div class="dots" id="dots">&#9675;&#9675;&#9675;&#9675;</div>
       <div class="row"><button id="cap">Capture</button><button id="rst">Start over</button></div>
-      <div id="tune" hidden><h3>Fine-tune <span class="hint">(live; saved when you let go)</span></h3><div id="swatch" title="colour band"></div></div>
+      <div id="tune" hidden></div>
     </div>
     <button id="find" disabled>2. Search</button>
     <p class="hint" id="findhint">Calibrate first.</p>
+    <div id="saved">
+      <div class="row"><input id="tname" maxlength="40" placeholder="Name it, e.g. orange ball" aria-label="target name"><button id="tsave">Save</button></div>
+      <h3>Colour targets</h3><table id="tb_color"></table>
+      <h3>Neural-net targets</h3><table id="tb_nn"></table>
+    </div>
   </div>
 </div>
 
@@ -140,7 +161,9 @@ document.querySelectorAll('button[data-x]').forEach(b => {
 });
 // STOP acts on press, not release; Space / Esc also stop; leaving the tab stops a held drive
 $('stop').onpointerdown = $('padstop').onpointerdown = halt;
-document.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Escape') { e.preventDefault(); halt(); } });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' || (e.key === ' ' && !e.target.matches('input, textarea'))) { e.preventDefault(); halt(); }
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden && timer) halt(); });
 window.addEventListener('blur', () => { if (timer) halt(); held = null; });
 
@@ -172,18 +195,22 @@ resetCam();
 $('cal').onclick = () => { if (document.body.classList.toggle('calib')) loadCfg(); };
 $('cap').onclick = () => api('capture').then(loadCfg);
 
-// fine-tune: every slider changes mask + video live (/api/set); letting go also saves to colors.json
-const TUNE = [['h_from', 'Hue from', 0, 179, 1], ['h_to', 'Hue to (less than "from" = wraps through red)', 0, 179, 1],
-  ['s_min', 'Colour strength min', 0, 255, 1], ['s_max', 'Colour strength max', 0, 255, 1],
-  ['v_min', 'Brightness min', 0, 255, 1], ['v_max', 'Brightness max', 0, 255, 1],
-  ['shape_tol', 'Shape tolerance (higher = looser)', 0.3, 3, 0.1],
-  ['min_size', 'Ignore blobs smaller than (% of image)', 0.05, 5, 0.05],
-  ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]];
-$('tune').insertAdjacentHTML('beforeend', '<label class="chk"><input type="checkbox" id="t_shape_on"> Use shape</label>' +
-  TUNE.map(([k, t, a, b, st]) => `<label for="t_${k}">${t}<output id="o_${k}"></output><input type="range" id="t_${k}" min="${a}" max="${b}" step="${st}"></label>`).join(''));
+// fine-tune: every slider changes the active mode's detection live (/api/set); letting go also saves to colors.json
+const TUNES = {
+  color: [['h_from', 'Hue from', 0, 179, 1], ['h_to', 'Hue to (less than "from" = wraps through red)', 0, 179, 1],
+    ['s_min', 'Colour strength min', 0, 255, 1], ['s_max', 'Colour strength max', 0, 255, 1],
+    ['v_min', 'Brightness min', 0, 255, 1], ['v_max', 'Brightness max', 0, 255, 1],
+    ['shape_tol', 'Shape tolerance (higher = looser)', 0.3, 3, 0.1],
+    ['min_size', 'Ignore blobs smaller than (% of image)', 0.05, 5, 0.05],
+    ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]],
+  nn: [['min_conf', 'Net must be at least this sure (0-1)', 0.2, 0.95, 0.05],
+    ['match', 'Colour match needed (0 = any colour)', 0, 1, 0.05],
+    ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]]};
+let TUNE = [], mode = null;
 const hue = h => `hsl(${h * 2},90%,50%)`;
 const fill = c => {
-  TUNE.forEach(([k]) => { if ($('t_' + k) !== document.activeElement) $('t_' + k).value = c[k]; $('o_' + k).textContent = c[k]; });
+  TUNE.forEach(([k]) => { if (!(k in c)) return; if ($('t_' + k) !== document.activeElement) $('t_' + k).value = c[k]; $('o_' + k).textContent = c[k]; });
+  if (mode !== 'color') return;
   $('t_shape_on').checked = !!c.shape_on;
   $('t_shape_tol').disabled = !c.shape_on;
   $('swatch').style.background = `linear-gradient(90deg,${hue(c.h_from)},${c.h_from > c.h_to ? hue(180) + ',' : ''}${hue(c.h_to)})`;
@@ -191,17 +218,47 @@ const fill = c => {
 const setCfg = (k, v, save) => fetch(`/api/set?${k}=${v}` + (save ? '&save=1' : '')).then(r => r.json()).then(fill).catch(() => {});
 let pend = null, tm = null;  // while dragging send at most every 100 ms
 const live = (k, v) => { pend = [k, v]; tm = tm || setTimeout(() => { tm = null; setCfg(...pend); }, 100); };
-TUNE.forEach(([k]) => {
-  const el = $('t_' + k);
-  el.oninput = () => { $('o_' + k).textContent = el.value; live(k, el.value); };
-  el.onchange = () => setCfg(k, el.value, true);
-});
-$('t_shape_on').onchange = e => setCfg('shape_on', e.target.checked ? 1 : 0, true);
+const buildTune = m => {
+  TUNE = TUNES[m];
+  $('tune').innerHTML = '<h3>Fine-tune <span class="hint">(live; saved when you let go)</span></h3>' +
+    (m === 'color' ? '<div id="swatch" title="colour band"></div><label class="chk"><input type="checkbox" id="t_shape_on"> Use shape</label>' : '') +
+    TUNE.map(([k, t, a, b, st]) => `<label for="t_${k}">${t}<output id="o_${k}"></output><input type="range" id="t_${k}" min="${a}" max="${b}" step="${st}"></label>`).join('');
+  TUNE.forEach(([k]) => {
+    const el = $('t_' + k);
+    el.oninput = () => { $('o_' + k).textContent = el.value; live(k, el.value); };
+    el.onchange = () => setCfg(k, el.value, true);
+  });
+  if (m === 'color') $('t_shape_on').onchange = e => setCfg('shape_on', e.target.checked ? 1 : 0, true);
+};
 const loadCfg = () => fetch('/api/settings').then(r => r.ok ? r.json() : null)
   .then(c => { $('tune').hidden = !c; if (c) fill(c); }).catch(() => {});
-loadCfg();
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
+
+// saved targets: two tables (colour / neural net), Load makes one active, Save stores the active one under a name
+let saved = {color: [], nn: []}, active = '';
+const loadTargets = () => fetch('/api/targets').then(r => r.json()).then(t => { saved = t; drawTargets(); }).catch(() => {});
+const drawTargets = () => ['color', 'nn'].forEach(m => {
+  const tb = $('tb_' + m);
+  tb.replaceChildren();
+  if (!saved[m].length) { tb.insertRow().insertCell().outerHTML = '<td class="empty">none saved yet</td>'; return; }
+  saved[m].forEach(n => {
+    const tr = tb.insertRow();
+    tr.className = active === m + '/' + n ? 'active' : '';
+    tr.insertCell().textContent = n;  // textContent: names are user text, never HTML
+    const btn = (label, fn, title) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.onclick = fn; tr.insertCell().append(b); return b; };
+    const q = `mode=${m}&name=${encodeURIComponent(n)}`;
+    btn('Load', () => api('target?do=load&' + q).then(() => { $('tname').value = n; refresh(); }), 'use this target').disabled = m === 'nn' && !nnOk;
+    btn('\u2715', () => confirm(`Delete "${n}"?`) && api('target?do=delete&' + q).then(loadTargets), 'delete');
+  });
+});
+let nnOk = true;
+const saveTarget = () => api('target?do=save&name=' + encodeURIComponent($('tname').value)).then(refresh);
+$('tsave').onclick = saveTarget;
+$('tname').addEventListener('keydown', e => { if (e.key === 'Enter') saveTarget(); });
+document.querySelectorAll('#modes button').forEach(b => b.onclick = () => api('mode?m=' + b.dataset.m).then(refresh));
+const refresh = () => { poll(); loadTargets(); loadCfg(); };
+loadTargets();
 
 const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' + (cls || ''); };
 const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
@@ -217,9 +274,19 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   const n = i.shots % 4 || (i.shots && 4);
   $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);
   $('cap').textContent = n < 4 ? `Capture ${n + 1}/4` : 'Capture again';
+  if (i.mode !== mode) { mode = i.mode; buildTune(mode); loadCfg(); }
+  document.body.classList.toggle('nn', mode === 'nn');
+  document.querySelectorAll('#modes button').forEach(b => { b.classList.toggle('on', b.dataset.m === mode); b.disabled = i.searching || (b.dataset.m === 'nn' && !i.nn_ok); });
+  if (nnOk !== i.nn_ok) { nnOk = i.nn_ok; drawTargets(); }
+  const a = i.name ? mode + '/' + i.name : '';
+  if (a !== active) { active = a; drawTargets(); }
+  $('tgt').textContent = !i.calibrated ? '' : i.name ? `\u2014 ${i.name}` : '\u2014 unsaved';
+  $('tsave').disabled = !i.calibrated || i.searching;
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
-  $('findhint').textContent = i.calibrated ? (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then explores open, unvisited areas. Bumps / cliffs make it back off.') : 'Calibrate first.';
+  $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :
+    (mode === 'nn' && i.learned ? `Looking for: ${i.learned}. ` : '') +
+    (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then explores open, unvisited areas. Bumps / cliffs make it back off.');
 }).catch(() => set($('link'), 'offline', 'bad'));
 poll(); setInterval(poll, 1000);
 </script></body></html>

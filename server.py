@@ -16,9 +16,11 @@ from irobot_create_msgs.action import Undock, Dock
 from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus
 import vision
 import explore
+import nn
 
 DIR = os.path.dirname(os.path.abspath(__file__))
-CALIB = os.path.join(DIR, 'colors.json')
+CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
+TARGETS = os.path.join(DIR, 'targets.json')  # saved, named targets: {'color': {name: ...}, 'nn': {name: ...}}
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
 SHOTS = 4
 HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if LiDAR distance to target looks off
@@ -35,6 +37,8 @@ LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int)
           'min_size': (0.05, 5.0, float), 'stop_size': (1.0, 50.0, float)}
 # min_size / stop_size are % of the image; stop_size: target this big = reached (small balls sit below the LiDAR plane)
 DEFAULTS = {'shape_on': 1, 'shape_tol': 1.0, 'min_size': 0.2, 'stop_size': 6.0}
+# neural-net mode: min_conf = how sure the net must be, match = how close the colour mix must be (0 = any colour)
+LIMITS_NN = {'min_conf': (0.2, 0.95, float), 'match': (0.0, 1.0, float), 'stop_size': (1.0, 50.0, float)}
 
 class Bot(Node):
     def __init__(self):
@@ -57,13 +61,18 @@ class Bot(Node):
         self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
-        self.samples, self.searching, self.turn = [], False, 1.0
+        self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
         self.goals = []  # dock/undock goals, cancelled by STOP
         c = json.load(open(CALIB)) if os.path.exists(CALIB) else {}
         self.cfg, self.shape = c.get('cfg'), c.get('shape')  # cfg: colour + DEFAULTS keys, None = not calibrated
-        self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
+        self.det_mode = c.get('mode', 'color') if nn.ok else 'color'  # 'color' or 'nn'
+        self.nnt = c.get('nn')  # neural-net target: {'cls', 'hist', 'cfg'}, None = not calibrated
+        self.names = c.get('names', {})  # mode -> name of the loaded saved target (None = unsaved calibration)
+        self.nnb = (0.0, [], [])  # latest NN result: (time, blobs like vision.blobs, raw detections)
+        self.status = 'calibrated - press Search' if self.calibrated else 'not calibrated - press Calibrate'
+        threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
 
     def on_scan(self, m):
@@ -120,11 +129,36 @@ class Bot(Node):
         # Create3 leaves power_supply_status at 0 (unknown); current is negative when discharging, positive when charging
         self.charging = m.current > 0.05 or m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
 
+    def nn_loop(self):
+        """Neural net on the newest frame, as fast as the CPU allows (~3/s), while NN mode is in use."""
+        while True:
+            f = self.frame
+            if self.det_mode != 'nn' or f is None or not (self.searching or time.monotonic() - self.seen < 3):
+                time.sleep(0.2)
+                continue
+            try:
+                dets, t = nn.detect(f), self.nnt
+                self.nnb = (time.monotonic(), nn.blobs(f, t, dets, t['cfg']) if t else [], dets)
+            except Exception as e:  # keep the thread alive; search sees no target
+                self.get_logger().error(f'nn: {e}')
+                time.sleep(1.0)
+
+    @property
+    def calibrated(self):
+        return bool(self.ranges) if self.det_mode == 'color' else bool(self.nnt)
+
+    @property
+    def tcfg(self):
+        """Settings of the active mode (what the fine-tune sliders change)."""
+        return self.cfg if self.det_mode == 'color' else self.nnt and self.nnt['cfg']
+
     def capture(self):
         if self.frame is None:
             return 'no camera image'
         if len(self.samples) >= SHOTS:
-            self.samples = []
+            self.samples, self.sdets = [], []
+        if self.det_mode == 'nn':
+            return self.capture_nn()
         self.samples.append(self.frame)  # full frames: colour from the box, shape from the whole object
         r = vision.hsv_range([vision.crop_box(f) for f in self.samples])
         if r is None:
@@ -133,11 +167,27 @@ class Bot(Node):
         # live preview after every shot; keeps the user's shape/size settings from before
         self.cfg = {**DEFAULTS, **(self.cfg or {}), **vision.to_cfg(r)}
         self.shape = vision.learn_shape(self.samples, r)
+        self.names['color'] = None
         if len(self.samples) < SHOTS:
             return f'shot {len(self.samples)}/{SHOTS} taken'
         self.save()
         return 'calibrated (colour + shape) - press Search' if self.shape else \
             'calibrated (colour only: object was never fully in view, shape skipped) - press Search'
+
+    def capture_nn(self):
+        f = self.frame
+        self.samples.append(f)
+        self.sdets.append(nn.detect(f))
+        t = nn.learn(self.samples, self.sdets)
+        if isinstance(t, str):
+            self.samples.pop(), self.sdets.pop()
+            return t
+        self.nnt = {**t, 'cfg': {**nn.DEFAULTS, **((self.nnt or {}).get('cfg') or {})}}
+        self.names['nn'] = None
+        if len(self.samples) < SHOTS:
+            return f'shot {len(self.samples)}/{SHOTS} taken - it sees: {nn.name(t)}'
+        self.save()
+        return f'calibrated: {nn.name(t)} + its colours - name it and Save, or press Search'
 
     @property
     def ranges(self):
@@ -145,19 +195,50 @@ class Bot(Node):
 
     def save(self):
         with open(CALIB, 'w') as f:
-            json.dump({'cfg': self.cfg, 'shape': self.shape}, f)
+            json.dump({'cfg': self.cfg, 'shape': self.shape, 'mode': self.det_mode, 'nn': self.nnt, 'names': self.names}, f)
+
+    def targets(self):
+        return json.load(open(TARGETS)) if os.path.exists(TARGETS) else {'color': {}, 'nn': {}}
+
+    def write_targets(self, t):
+        with open(TARGETS + '.tmp', 'w') as f:  # write + rename: a crash mid-write can't wipe the saved targets
+            json.dump(t, f)
+        os.replace(TARGETS + '.tmp', TARGETS)
+
+    def save_target(self, name):
+        t = self.targets()
+        t[self.det_mode][name] = {'cfg': self.cfg, 'shape': self.shape} if self.det_mode == 'color' else self.nnt
+        self.write_targets(t)
+        self.names[self.det_mode] = name
+        self.save()
+
+    def load_target(self, mode, name):
+        v = self.targets()[mode].get(name)
+        if v is None:
+            return False
+        if mode == 'color':
+            self.cfg, self.shape = {**DEFAULTS, **v['cfg']}, v['shape']
+        else:
+            self.nnt = {**v, 'cfg': {**nn.DEFAULTS, **v['cfg']}}
+        self.det_mode, self.names[mode], self.samples, self.sdets = mode, name, [], []
+        self.save()
+        return True
 
     def set(self, q):
-        """Apply settings from the UI (query dict), clamped to LIMITS. Unknown keys are ignored."""
+        """Apply settings from the UI (query dict) to the active mode, clamped to its limits. Unknown keys are ignored."""
+        limits, cfg = (LIMITS if self.det_mode == 'color' else LIMITS_NN), self.tcfg
         for k, v in q.items():
-            if k in LIMITS:
-                lo, hi, typ = LIMITS[k]
+            if k in limits:
+                lo, hi, typ = limits[k]
                 try:
-                    self.cfg[k] = typ(min(hi, max(lo, float(v[0]))))
+                    cfg[k] = typ(min(hi, max(lo, float(v[0]))))
                 except ValueError:
                     pass
 
     def blobs(self, f):
+        if self.det_mode == 'nn':  # from nn_loop (slightly older frame); stale = nothing seen
+            t, b, _ = self.nnb
+            return b if time.monotonic() - t < 1.0 else []
         c = self.cfg
         return vision.blobs(f, self.ranges, self.shape if c['shape_on'] else None, c['min_size'] / 100, c['shape_tol'])
 
@@ -173,15 +254,23 @@ class Bot(Node):
         if kind == 'map':
             img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else ())
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
-        f, r = self.frame, self.ranges
+        f, r, use_nn = self.frame, self.ranges, self.det_mode == 'nn'
         if f is None:
             return None
         if kind == 'mask':
-            img = vision.mask(f, r) if r else f[:, :, 0] * 0
+            img = vision.mask(f, r) if r and not use_nn else f[:, :, 0] * 0
+            if use_nn:
+                cv2.putText(img, 'neural-net mode: no mask', (12, 125), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 255, 1)
         else:
             img, best = f.copy(), True
-            for _, _, (x, y, w, h), ok in (self.blobs(f) if r else []):
-                # red = target, orange = right colour+shape but smaller, grey = right colour, wrong shape
+            t, _, dets = self.nnb
+            for k, s, (x, y, w, h) in (dets if use_nn and time.monotonic() - t < 1.0 else []):
+                if s >= 0.4:  # everything the net recognises, blue with its name
+                    cv2.rectangle(img, (x, y), (x + w, y + h), (255, 160, 0), 1)
+                    cv2.putText(img, f'{nn.LABELS[k] if k < len(nn.LABELS) else k} {s:.0%}', (x + 2, y + 12),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 160, 0), 1)
+            for _, _, (x, y, w, h), ok in (self.blobs(f) if self.calibrated else []):
+                # red = target, orange = another match, grey = right colour, wrong shape (NN: right object, wrong colours)
                 col, t = ((0, 0, 255), 2) if ok and best else ((0, 165, 255), 1) if ok else ((160, 160, 160), 1)
                 best = best and not ok
                 cv2.rectangle(img, (x, y), (x + w, y + h), col, t)
@@ -268,7 +357,7 @@ class Bot(Node):
         err, area, _ = hit
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
         dist = self.lidar(-err * HFOV / 2, math.radians(3))
-        if area > self.cfg['stop_size'] / 100 or dist < STOP_DIST:
+        if area > self.tcfg['stop_size'] / 100 or dist < STOP_DIST:
             return self.stop_search('found it' + (f' ({dist:.2f} m)' if dist < math.inf else ''))
         x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
         self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
@@ -352,24 +441,69 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/info':
             bot.seen = time.monotonic()
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
-                                               'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
+                                               'shots': len(bot.samples), 'calibrated': bot.calibrated,
+                                               'mode': bot.det_mode, 'name': bot.names.get(bot.det_mode), 'nn_ok': nn.ok,
+                                               'learned': nn.name(bot.nnt) if bot.nnt else None,
                                                'searching': bot.searching, 'returning': bot.returning,
                                                'crumbs': len(bot.trail.pts)}), 'application/json')
         if u.path == '/api/settings':
-            return self.reply(200, json.dumps(bot.cfg), 'application/json') if bot.cfg else self.reply(409, 'calibrate first')
+            return self.reply(200, json.dumps(bot.tcfg), 'application/json') if bot.calibrated else self.reply(409, 'calibrate first')
         if u.path == '/api/set':  # live; &save=1 also writes colors.json (sent when a slider is released)
-            if not bot.cfg:
+            if not bot.calibrated:
                 return self.reply(409, 'calibrate first')
             bot.set(q)
             if q.get('save') == ['1']:
                 bot.save()
-            return self.reply(200, json.dumps(bot.cfg), 'application/json')
+            return self.reply(200, json.dumps(bot.tcfg), 'application/json')
+        if u.path == '/api/mode':
+            m = q.get('m', [''])[0]
+            if m not in ('color', 'nn') or (m == 'nn' and not nn.ok):
+                return self.reply(409, 'neural-net model missing (models/)' if m == 'nn' else 'unknown mode')
+            if bot.searching:
+                return self.reply(409, 'stop the search first')
+            bot.det_mode, bot.samples, bot.sdets = m, [], []
+            bot.save()
+            bot.status = ('neural-net' if m == 'nn' else 'colour') + ' mode' + (' - press Search' if bot.calibrated else ' - calibrate or load a saved target')
+            return self.reply(200, bot.status)
+        if u.path == '/api/targets':
+            t = bot.targets()
+            return self.reply(200, json.dumps({k: sorted(t[k], key=str.lower) for k in ('color', 'nn')}), 'application/json')
+        if u.path == '/api/target':  # ?do=save&name=  |  ?do=load|delete&mode=&name=
+            do, name, mode = (q.get(k, [''])[0] for k in ('do', 'name', 'mode'))
+            name = name.strip()[:40]
+            if not name:
+                return self.reply(400, 'type a name first')
+            if bot.searching:
+                return self.reply(409, 'stop the search first')
+            if do == 'save':
+                if not bot.calibrated:
+                    return self.reply(409, 'calibrate first')
+                bot.save_target(name)
+                bot.status = f'saved "{name}" ({"neural net" if bot.det_mode == "nn" else "colour"})'
+                return self.reply(200, bot.status)
+            if mode not in ('color', 'nn') or (mode == 'nn' and not nn.ok):
+                return self.reply(400, 'bad mode')
+            if do == 'load':
+                if not bot.load_target(mode, name):
+                    return self.reply(404, 'no such target')
+                bot.status = f'loaded "{name}" - press Search'
+                return self.reply(200, bot.status)
+            if do == 'delete':
+                t = bot.targets()
+                t[mode].pop(name, None)
+                bot.write_targets(t)
+                if bot.names.get(mode) == name:
+                    bot.names[mode] = None
+                    bot.save()
+                bot.status = f'deleted "{name}"'
+                return self.reply(200, bot.status)
+            return self.reply(400, 'do = save, load or delete')
         if u.path == '/api/capture':
             bot.status = bot.capture(); return self.reply(200, bot.status)
         if u.path == '/api/reset':
-            bot.samples, bot.status = [], 'shots cleared'; return self.reply(200, bot.status)
+            bot.samples, bot.sdets, bot.status = [], [], 'shots cleared'; return self.reply(200, bot.status)
         if u.path == '/api/search':
-            if not bot.ranges:
+            if not bot.calibrated:
                 return self.reply(409, 'calibrate first')
             if bot.docked:
                 return self.reply(409, 'undock first')
