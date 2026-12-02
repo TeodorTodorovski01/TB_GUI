@@ -115,6 +115,25 @@ class Map:
             x, y, th = pose
             self.seen[self._view(x, y, th + np.linspace(-hfov / 2, hfov / 2, rays), rng, self.walls())] = True
 
+    def moved(self, old, new):
+        """The odom frame changed (Create3 restarted, or drift fixed when it docked again): the dock was at pose old
+        and is at pose new now. Moves every layer so the map lines up again. Returns f(x, y) for points (crumbs, spots)."""
+        d = new[2] - old[2]
+        cd, sd = math.cos(d), math.sin(d)
+        f = lambda x, y: (new[0] + cd * (x - old[0]) - sd * (y - old[1]), new[1] + sd * (x - old[0]) + cd * (y - old[1]))
+        if self.origin is None or (abs(d) < 0.02 and math.dist(old[:2], new[:2]) < 0.03):
+            return f  # too small to move cells: the map still fits within a cell
+        c = SIZE / 2 - 0.5
+        P = np.array([[RES, 0, self.origin[0] - c * RES], [0, RES, self.origin[1] - c * RES], [0, 0, 1]])  # cell -> odom
+        back = np.array([[cd, sd, 0], [-sd, cd, 0], [0, 0, 1]]) @ np.array([[1, 0, -new[0]], [0, 1, -new[1]], [0, 0, 1]])
+        back = np.array([[1, 0, old[0]], [0, 1, old[1]], [0, 0, 1]]) @ back  # new odom -> old odom
+        M = (np.linalg.inv(P) @ back @ P)[:2]  # new cell -> old cell (cols = x, rows = y)
+        for k, v in vars(self).items():
+            if isinstance(v, np.ndarray):
+                w = cv2.warpAffine(v.astype(np.float32), M, (SIZE, SIZE), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+                setattr(self, k, w.astype(v.dtype))
+        return f
+
     def xy(self, c):
         """Cell (row, col) -> odom (x, y) of its centre."""
         return self.origin[0] + (c[1] - SIZE / 2 + 0.5) * RES, self.origin[1] + (c[0] - SIZE / 2 + 0.5) * RES

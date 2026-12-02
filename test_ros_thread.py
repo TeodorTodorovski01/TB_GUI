@@ -6,7 +6,8 @@ import server
 
 rclpy.init()
 bot = server.bot = server.Bot()
-threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
+spin = threading.Thread(target=rclpy.spin, args=(bot,), daemon=True)
+spin.start()
 web = ThreadingHTTPServer(('127.0.0.1', 0), server.H)
 threading.Thread(target=web.serve_forever, daemon=True).start()
 get = lambda p: urllib.request.urlopen(f'http://127.0.0.1:{web.server_port}{p}', timeout=5).read().decode()
@@ -36,4 +37,5 @@ ts = [threading.Thread(target=hammer, args=(p,)) for p in
       ('/api/drive?x=0.05&z=0.1', '/api/drive?x=0&z=0', '/api/mode?m=color', '/api/info', '/api/wake', '/api/clearmap')]
 [t.start() for t in ts]; [t.join() for t in ts]
 assert not errs, errs[:3]
+web.shutdown(); rclpy.shutdown(); spin.join(5)  # a spinning executor at exit aborts in C++ (test-only)
 print('ros thread ok')

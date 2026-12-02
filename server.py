@@ -19,6 +19,8 @@ from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionV
 import vision
 import explore
 import nn
+import runs
+from action_msgs.msg import GoalStatus
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
@@ -33,6 +35,8 @@ REVERSE_MAX = 0.10       # m of reversing without driving forward, except manual
                          # own limit is off (safety_override backup_only, set on the base) because the Pi can't toggle it
 STANDBY_AFTER = 60.0     # s: on the dock it sleeps (standby: LiDAR motor off, camera frames not used) right when it
                          # docks, and again this long after the last thing done on the page (Wake, Calibrate, ...)
+RUN_SAVE = 30.0          # s between run saves while searching / returning (also at every look-around spot and stop)
+RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
 LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
 RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
@@ -111,6 +115,11 @@ class Bot(Node):
         self.standby, self.active_t = False, 0.0  # 0: starting up on the dock sleeps at once too
         self.lidar_c = {False: self.create_client(Empty, '/stop_motor'), True: self.create_client(Empty, '/start_motor')}
         self.create_timer(2.0, self.power_step)
+        # runs (runs.py): the current run's folder, its state for the next save ('searching', 'battery' = went home to
+        # charge, 'stopped'), last save; dock pose at the last undock (re-lines the map up when a run carries on)
+        self.run, self.run_kind, self.run_t, self.dock_pose = None, None, 0.0, None
+        self.run_info, self.auto_t, self.auto_off = {}, None, None  # newest run for the page; when the automatic
+        # carry-on starts; run whose carry-on STOP cancelled (Search still carries it on)
 
     def call(self, fn, timeout=3.0):
         """Run fn() on the ROS thread and return its result (exceptions re-raised here). TimeoutError if the ROS
@@ -172,11 +181,136 @@ class Bot(Node):
     def power_step(self):
         """Standby on the dock: right after docking (on_dock), else STANDBY_AFTER after the last page action; awake
         whenever it is off the dock (e.g. undocked from the Create3's button) or something was done on the page."""
+        self.check_runs()
         idle = self.docked is True and not (self.searching or self.returning) and time.monotonic() - self.active_t > STANDBY_AFTER
         if idle and not self.standby:
             self.set_power(False)
         elif not idle and self.standby and self.docked is not True:
             self.set_power(True)
+
+    # ---- runs: saved on the USB stick, carried on after a crash, a page reload or a charging break ----
+    def target_id(self):
+        """What the search looks for: a run only carries on for the same target."""
+        m, n = self.det_mode, self.names.get(self.det_mode)
+        if n:
+            return f'{m}:{n}'
+        return f'{m}:' + (json.dumps((self.nnt or {}).get('cls')) if m == 'nn' else f"{(self.cfg or {}).get('h_from')}-{(self.cfg or {}).get('h_to')}")
+
+    def start_search(self, new=False):
+        """Search button: carry on with the newest run if it isn't over and looks for the same target, else run N+1."""
+        base, where = runs.root()
+        last = runs.latest(base)
+        msg = None
+        if runs.is_open(last):
+            if not new and runs.meta(last).get('target') == self.target_id():
+                msg = self.resume(last)
+            if msg is None:
+                runs.end(last, 'not carried on: a new run was started')
+        self.path, self.goal, self.bans = [], None, {}
+        self.spun, self.last_yaw = 0.0, self.pose[2] if self.pose else 0.0
+        if msg is None:
+            self.mode, self.spots = 'spin', []
+            self.map.seen[:] = False  # new search: nothing checked yet
+            self.run = runs.new(base, {'target': self.target_id(), 'mode': self.det_mode, 'name': self.names.get(self.det_mode)})
+            msg = f'searching... ({os.path.basename(self.run)}, saved on {where}' + (' only - no USB stick' if where == 'RAM' else '') + ')'
+        else:
+            self.mode = 'plan'  # the spots it already looked around at are in the map
+        self.searching, self.status, self.run_kind = True, msg, 'searching'
+        runs.log(self.run, msg)
+        self.save_run()
+
+    def resume(self, run):
+        """Load a saved run. Docked + undocked since: the odom frame may have moved (base restarted / drift), so the
+        map is moved from the old dock pose to the new one. Otherwise (server.py restarted mid-search) it is the same
+        frame: the breadcrumbs come back too. Message, or None if it can't carry on."""
+        try:
+            st, arrays = runs.load(run)
+        except Exception as e:
+            self.get_logger().warn(f'run {run}: {e}')
+            return None
+        m = explore.Map()
+        for k, v in arrays.items():
+            setattr(m, k, v)
+        m.origin, m.n = st['origin'] and tuple(st['origin']), st['n']
+        old = st.get('dock') and tuple(st['dock'])
+        if self.dock_pose and old and tuple(self.dock_pose) != old:  # undocked again since that save
+            f = m.moved(old, self.dock_pose)
+            self.spots = [f(*p) for p in st['spots']]
+        else:
+            if st.get('pose') and self.pose and math.dist(st['pose'][:2], self.pose[:2]) > 1.0:
+                self.get_logger().warn(f'run {run}: robot is {math.dist(st["pose"][:2], self.pose[:2]):.1f} m from the saved pose')
+                return None  # base restarted off the dock: the old map doesn't fit any more
+            self.spots = [tuple(p) for p in st['spots']]
+            self.trail.pts = [tuple(p) for p in st['trail']] + self.trail.pts
+            self.dock_pose = self.dock_pose or old
+        self.map, self.run = m, run
+        return f'carrying on with {os.path.basename(run)} ({len(self.spots)} look-around spots done)'
+
+    def save_run(self, end=None):
+        """Snapshot now (ROS thread), write in the background: a slow USB stick must not stall driving.
+        end = (reason, found) closes the run."""
+        if not self.run:
+            return
+        st = {'kind': self.run_kind, 'status': self.status, 'origin': self.map.origin, 'n': self.map.n,
+              'spots': self.spots, 'trail': self.trail.pts, 'dock': self.dock_pose, 'pose': self.pose, 'battery': self.battery}
+        arrays = {k: v.copy() for k, v in vars(self.map).items() if isinstance(v, np.ndarray)}
+        run, line = self.run, f'saved: {self.run_kind}' + (f', END: {end[0]}' if end else '') + f' | battery {self.battery} % | ' + runs.health()
+
+        def write():
+            try:
+                runs.save(run, st, arrays)
+                runs.log(run, line)
+            except Exception as e:
+                self.get_logger().error(f'run save {run}: {e}')
+        threading.Thread(target=write, name='run-save', daemon=True).start()
+        self.run_t = time.monotonic()
+        if end:  # end.json right away (small): a Search pressed straight after must already see the run is over
+            try:
+                runs.end(run, *end)
+            except OSError as e:
+                self.get_logger().error(f'run end {run}: {e}')
+            self.run = None
+
+    def end_run(self, reason, found=False):
+        """Run over (found / STOP / searched everywhere): end.json, so it isn't carried on."""
+        self.run_kind = 'over'
+        self.save_run((reason, found))
+
+    def check_runs(self):
+        """Every 2 s (ROS thread): newest run for the page, and the automatic carry-on after charging: run went home
+        for a charge, battery >= RESUME_AT, docked, page open -> 10 s notice, then undock and carry on."""
+        base, where = runs.root()
+        last = runs.latest(base)
+        open_ = runs.is_open(last)
+        same = open_ and runs.meta(last).get('target') == self.target_id()
+        self.run_info = {'name': last and os.path.basename(last), 'open': open_, 'same': bool(same), 'where': where}
+        now = time.monotonic()
+        ready = (same and self.run_info['name'] != self.auto_off and self.docked is True and not (self.searching or self.returning) and self.calibrated
+                 and (self.battery or 0) >= RESUME_AT and now - self.seen < LINK_PAUSE and self.undock_c.server_is_ready())
+        if ready and self.auto_t is None:
+            try:
+                ready = runs.load(last)[0].get('kind') == 'battery'
+            except Exception:
+                ready = False
+        if not ready:
+            self.auto_t = None
+        elif self.auto_t is None:
+            self.auto_t = now + 10.0
+            self.status = f'charged to {self.battery} % - carrying on with {self.run_info["name"]} in 10 s (STOP cancels)'
+        elif now >= self.auto_t:
+            self.auto_t = None
+            self.wake()
+            self.undock_then(lambda: self.start_search() if self.docked is False else None)
+            self.status = f'undocking to carry on with {self.run_info["name"]}'
+
+    def undock_then(self, fn):
+        """Undock, then fn() on the ROS thread when the undock succeeded (not when STOP cancelled it)."""
+        def accepted(f):
+            h = f.result()
+            self.goals.append(h)
+            if h.accepted:
+                h.get_result_async().add_done_callback(lambda r: r.result().status == GoalStatus.STATUS_SUCCEEDED and fn())
+        self.undock_c.send_goal_async(Undock.Goal()).add_done_callback(accepted)
 
     def wake(self):
         """Something was done on the page: stay awake for STANDBY_AFTER, and wake up now if in standby."""
@@ -214,7 +348,7 @@ class Bot(Node):
 
     def on_dock(self, m):
         if self.docked and not m.is_docked and self.pose:  # just left the dock: new trail starts here
-            self.trail = explore.Trail(self.pose[:2])
+            self.trail, self.dock_pose = explore.Trail(self.pose[:2]), self.pose
         elif m.is_docked and self.docked is False:  # just docked: trail done, go to sleep now
             self.trail, self.route = explore.Trail(), []
             self.active_t = 0.0
@@ -474,9 +608,16 @@ class Bot(Node):
     def stop_search(self, msg):
         self.searching, self.returning, self.status = False, False, msg
         self.drive(0.0, 0.0)
+        if self.run:  # stopped by itself (lifted, stuck, no data ...): the run stays open, Search carries on
+            self.run_kind = 'stopped'
+            self.save_run()
 
     def estop(self):
         """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s."""
+        if self.run and (self.searching or self.returning):
+            self.end_run('STOP pressed')
+        elif self.auto_t is not None:  # STOP during the carry-on notice: don't undock; Search still carries on
+            self.auto_t, self.auto_off = None, self.run_info.get('name')
         self.searching, self.returning, self.status = False, False, 'STOPPED'
         self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
         for g in self.goals:
@@ -502,9 +643,13 @@ class Bot(Node):
             self._search_step()
         elif self.returning:
             self._return_step()
-        if self.status != self._logged:  # journalctl -u tb4web shows what the search did
+        if self.status != self._logged:  # journalctl -u tb4web (and the run's log.txt) show what the search did
             self._logged = self.status
             self.get_logger().info(self.status)
+            if self.run:
+                runs.log(self.run, self.status)
+        if self.run and (self.searching or self.returning) and time.monotonic() - self.run_t > RUN_SAVE:
+            self.save_run()
 
     def _return_step(self):
         """Drive the breadcrumb route home, then face the dock and hand over to the Create3 Dock action."""
@@ -633,7 +778,10 @@ class Bot(Node):
         if self.frame is None or self.scan is None or self.pose is None:
             return self.stop_search('no camera/LiDAR/odometry data')
         if self.battery is not None and self.battery < 15:
-            return self.start_return('battery low - returning to dock') or self.stop_search('battery low - stopped')
+            if self.start_return(f'battery low - returning to dock, carries on at {RESUME_AT} %'):
+                self.run_kind = 'battery'
+                return self.save_run()
+            return self.stop_search('battery low - stopped')
         if self.mode == 'backoff':  # Create3 allows up to 10 cm of reverse; 1 s at 5 cm/s stays inside that
             if now < self.until:
                 return self.drive(-0.05, 0.0)
@@ -647,6 +795,7 @@ class Bot(Node):
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
         dist = self.lidar(-err * HFOV / 2, math.radians(3))
         if area > self.tcfg['stop_size'] / 100 or dist < STOP_DIST:
+            self.end_run('found it', True)
             return self.stop_search('found it' + (f' ({dist:.2f} m)' if dist < math.inf else ''))
         x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
         self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
@@ -666,12 +815,14 @@ class Bot(Node):
                 return self.drive(0.0, 0.5 * self.turn)
             self.spots.append((x, y))
             self.mode = 'plan'
+            self.save_run()  # a look-around is the expensive part: never lose one
         if self.mode == 'plan':
             self.drive(0.0, 0.0)
             self.bans = {g: t for g, t in self.bans.items() if t > now}
             path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))
             if path is None:
                 msg = 'searched everywhere it can reach - not found'
+                self.end_run(msg)
                 return self.start_return(msg + ', returning to dock') or self.stop_search(msg)
             self.path, self.goal, self.mode, self.replan_t = path, goal, 'go', now + 2.0
             self.prog, self.blocked, self.reroutes = (now, (x, y)), None, 0
@@ -829,7 +980,7 @@ class H(BaseHTTPRequestHandler):
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'returning': bot.returning, 'standby': bot.standby,
-                                               'crumbs': len(bot.trail.pts)}), 'application/json')
+                                               'crumbs': len(bot.trail.pts), 'run': bot.run_info}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz
@@ -896,10 +1047,9 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'calibrate first')
             if bot.docked:
                 return self.reply(409, 'undock first')
-            bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
-            bot.path, bot.goal, bot.bans = [], None, {}
-            bot.map.seen[:] = False  # new search: nothing checked yet
-            bot.searching, bot.status = True, 'searching...'
+            if bot.pose is None:
+                return self.reply(409, 'no odometry yet')
+            bot.start_search(new=q.get('new') == ['1'])  # ?new=1: don't carry on with the open run
             return self.reply(200, bot.status)
         if u.path == '/api/home':
             if bot.docked:

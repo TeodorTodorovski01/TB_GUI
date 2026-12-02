@@ -155,7 +155,7 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
       <div class="row"><button id="cap">Capture</button><button id="rst">Start over</button></div>
       <div id="tune" hidden></div>
     </div>
-    <button id="find" disabled>2. Search</button>
+    <div class="row"><button id="find" disabled>2. Search</button><button id="newrun" hidden title="Forget the unfinished run and start a fresh search">New run</button></div>
     <p class="hint" id="findhint">Calibrate first.</p>
     <p class="hint" id="light" title="Camera runs auto exposure + auto white balance; the robot measures the result and adapts"></p>
     <div id="saved">
@@ -324,6 +324,7 @@ const loadCfg = () => get('/api/settings').then(r => r.ok ? r.json() : null)
   .then(c => { $('tune').hidden = !c; if (c) fill(c); }).catch(() => {});
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
+$('newrun').onclick = () => { document.body.classList.remove('calib'); api('search?new=1'); };
 
 // saved targets: two tables (colour / neural net), Load makes one active, Save stores the active one under a name
 let saved = {color: [], nn: []}, active = '';
@@ -380,9 +381,13 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('light').textContent = `Light: brightness ${L.bright}` + (L.ref && mode === 'color' ? ` (calibrated at ${Math.round(L.ref)}, thresholds \u00d7${L.k})` : '') +
     ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}`;
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
-  $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
+  const R = i.run || {}, cont = R.same && !i.searching;  // unfinished run for this target: Search carries on with it
+  $('find').textContent = i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
+  $('newrun').hidden = !cont;
+  $('newrun').disabled = $('find').disabled;
   $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :
     (mode === 'nn' && i.learned ? `Looking for: ${i.learned}. ` : '') +
+    (R.where === 'RAM' ? 'No USB stick: runs are kept in RAM only (lost on reboot). ' : '') +
     (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then goes where the camera hasn\'t looked yet, until everything it can reach is checked (then it returns to the dock). Bumps / cliffs make it back off.');
 }).catch(() => set($('link'), 'offline', 'bad'));
 poll(); setInterval(poll, 1000);

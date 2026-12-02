@@ -104,6 +104,27 @@ none clear -> the next crumb after the nearest one (it drove that way, so it was
 is skipped for 15 s and another picked. No progress for 40 s: stops. Stops ~0.6 m from the dock facing it, then
 runs the Create3 Dock action. Sim: a person steps onto the way home -> it goes around and docks.
 
+## Runs (USB stick): carry on after a crash, a page reload or a charge
+
+Every search is a run folder on the USB stick (not the SD card): `/mnt/tbusb/runs/run_001`, `run_002`, ...
+`meta.json` (target), `state.npz` (map, look-around spots, breadcrumbs, dock pose; saved every 30 s, at every spot
+and every stop, written atomically in the background), `log.txt` (what it did + health: load, memory, temperature,
+power throttling - read it after a crash), `end.json` (the run is over).
+
+- **Over** (end.json): found it, STOP pressed while searching, or searched everywhere.
+- **Not over**: server crash, page lost, stuck, lifted, battery low. Search then says **Carry on run 3** (same target
+  only); **New run** starts fresh. After a server crash the map and breadcrumbs come back as they were.
+- **Battery low**: goes home; at 80 % (`RESUME_AT`), docked, page open, it says so for 10 s (STOP cancels), undocks
+  and carries on. The map is moved from the old dock pose to the new one (odometry drift / base restart).
+- No stick: runs are kept in RAM (`/dev/shm/tb_runs`): survive a server crash, not a reboot. The page says so.
+- Setup, once, stick plugged in: `sudo ./setup_usb.sh` (fstab by UUID, automount, never formats; ext4 best).
+
+## One ROS thread
+
+Only the ROS thread (rclpy.spin) touches rclpy and the robot state; web requests hand their work over with
+`Bot.call()` (queue + guard condition). Creating/destroying subscriptions and sending goals from web threads while
+the executor waited is the likely cause of the `malloc()` crashes that restarted server.py mid-search.
+
 ## Efficiency and bad Wi-Fi
 
 Measured with the main page open in NN mode: `server.py` 235 % -> 89 % CPU, Pi idle 5 % -> 43 %.
@@ -146,6 +167,10 @@ gone until `sudo systemctl restart turtlebot4`. The camera stays powered; nobody
 `start.sh` restarts `server.py` if it dies (~9 s). It runs with `-X faulthandler`, so a crash inside C code
 (OpenCV / ROS; one `malloc(): invalid next size` abort seen) prints every thread's Python stack to
 `journalctl -u tb4web`.
+
+## Tests
+
+On the PC (robot-like container: ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` once, then `.ci/test.sh`.
 
 ## Tests (run on the robot, they need OpenCV / ROS)
 
