@@ -17,7 +17,7 @@ h1{font-size:20px;margin:0 auto 0 0}
 #box{position:absolute;left:37.5%;top:37.5%;width:25%;height:25%;border:3px dashed #3f3;display:none}
 body.calib #box{display:block}
 button{font-size:17px;padding:12px;border:0;border-radius:8px;background:#2d2d2d;color:#eee;cursor:pointer;touch-action:none;user-select:none}
-button:active{background:#444}
+button:active,button.on{background:#555}
 button:disabled{opacity:.35;cursor:not-allowed}
 #stop{display:block;width:100%;margin:10px 0;padding:16px;font-size:22px;font-weight:bold;background:#c62828}
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -60,7 +60,7 @@ body.calib #calpanel{display:block}
       <button data-x="0" data-z="-0.5" aria-label="turn right">&#8635;</button>
       <span></span><button data-x="-0.05" data-z="0" aria-label="back">&#8595;</button><span></span>
     </div>
-    <p class="hint">Hold an arrow to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.</p>
+    <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
     <div class="row"><button id="vid">Reset video</button></div>
   </div>
@@ -96,7 +96,20 @@ document.querySelectorAll('button[data-x]').forEach(b => {
 $('stop').onpointerdown = $('padstop').onpointerdown = halt;
 document.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Escape') { e.preventDefault(); halt(); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden && timer) halt(); });
-window.addEventListener('blur', () => { if (timer) halt(); });
+window.addEventListener('blur', () => { if (timer) halt(); held = null; });
+
+// keyboard arrows: hold to drive, release to stop (same as holding the on-screen buttons)
+const keys = {ArrowUp: 'forward', ArrowDown: 'back', ArrowLeft: 'turn left', ArrowRight: 'turn right'};
+let held = null;
+const unlight = () => document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on'));
+document.addEventListener('keydown', e => {
+  const b = keys[e.key] && document.querySelector(`.pad button[aria-label="${keys[e.key]}"]`);
+  if (!b) return;
+  e.preventDefault();  // no page scroll
+  if (e.repeat || held === e.key) return;  // OS key repeat must not restart driving after a STOP
+  held = e.key; unlight(); b.classList.add('on'); b.onpointerdown();
+});
+document.addEventListener('keyup', e => { if (e.key === held) { held = null; unlight(); halt(); } });
 $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
 
