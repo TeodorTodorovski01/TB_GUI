@@ -13,7 +13,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from irobot_create_msgs.action import Undock, Dock
 # hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
-from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus
+from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector
 import vision
 import explore
 import nn
@@ -23,7 +23,11 @@ CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
 TARGETS = os.path.join(DIR, 'targets.json')  # saved, named targets: {'color': {name: ...}, 'nn': {name: ...}}
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
 SHOTS = 4
-HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if LiDAR distance to target looks off
+# preview = centre square of the 16:9 picture (i_keep_preview_aspect_ratio: true), so it sees the 69 deg spec FOV x 9/16
+HFOV = 2 * math.atan(math.tan(math.radians(69) / 2) * 9 / 16)  # ~42 deg; shortcut: from the spec, camera_info is empty
+CAM_X, CAM_Z = -0.06, 0.244  # camera from base_link (tf base_link -> oakd_rgb_camera_optical_frame), looks straight ahead
+LIDAR_X, LIDAR_Z = -0.04, 0.193
+PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
@@ -60,6 +64,11 @@ class Bot(Node):
         self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
+        # 7 front IR proximity sensors, needs ir_intensity enabled in republisher.yaml
+        self.ir, self.hz, self._gaps = {}, (0.0, []), (None, [])
+        self.create_subscription(IrIntensityVector, '/ir_intensity',
+                                 lambda m: setattr(self, 'ir', {r.header.frame_id[13:]: r.value for r in m.readings}),
+                                 qos_profile_sensor_data)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
@@ -115,6 +124,8 @@ class Bot(Node):
     def on_hazard(self, m):
         """Bumper / cliff / stall: back off and pick a new way. Wheel drop: stop the search."""
         kinds = {d.type for d in m.detections}
+        if m.detections:  # for the drive page: which side bumped / saw a cliff
+            self.hz = (time.monotonic(), [(d.type, d.header.frame_id) for d in m.detections])
         with self.lock:
             if not (self.searching or self.returning):
                 return  # manual driving: the Create3's own reflexes handle it
@@ -260,14 +271,49 @@ class Bot(Node):
         rs = [s.ranges[(i0 + j) % len(s.ranges)] for j in range(round(2 * half / s.angle_increment) + 1)]
         return min((r for r in rs if s.range_min < r < s.range_max), default=math.inf)
 
+    def gaps(self):
+        """Openings too narrow for the robot, from the latest scan (worked out once per scan)."""
+        s = self.scan
+        if s is None:
+            return []
+        if self._gaps[0] is not s:
+            self._gaps = (s, explore.narrow_gaps(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X, PASS_W))
+        return self._gaps[1]
+
+    def render_drive(self, f):
+        """Drive view: camera at 2x with the too-narrow openings drawn where the LiDAR saw them."""
+        h, w = f.shape[:2]
+        k, focal = 2, (w / 2) / math.tan(HFOV / 2)
+        img = cv2.resize(f, (w * k, h * k), interpolation=cv2.INTER_LINEAR)
+
+        def px(p):  # robot frame point at LiDAR height -> image pixel (pinhole camera, looking straight ahead)
+            d = p[0] - CAM_X
+            return None if d < 0.15 else (int(k * (w / 2 - focal * p[1] / d)), int(k * (h / 2 + focal * (CAM_Z - LIDAR_Z) / d)))
+        for p, q in self.gaps():
+            a, b = px(p), px(q)
+            if a and b:
+                ok, a, b = cv2.clipLine((0, 0, w * k, h * k), a, b)
+                if ok:
+                    cv2.line(img, a, b, (0, 0, 255), 4)
+                    cv2.putText(img, f'{math.dist(p, q) * 100:.0f} cm', ((a[0] + b[0]) // 2 - 20, (a[1] + b[1]) // 2 - 8),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        return img
+
     def render(self, kind):
         """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
+        if kind == 'dmap':  # driving map: robot centred, heading up, live LiDAR points, red = too narrow
+            s = self.scan
+            pts = s and explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X)
+            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else (), pts, self.gaps())
+            return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         if kind == 'map':
             img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else ())
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         f, r, use_nn = self.frame, self.ranges, self.det_mode == 'nn'
         if f is None:
             return None
+        if kind == 'drive':
+            return cv2.imencode('.jpg', self.render_drive(f), [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
         if kind == 'mask':
             img = vision.mask(f, r) if r and not use_nn else f[:, :, 0] * 0
             if use_nn:
@@ -436,7 +482,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
-        if u.path == '/':
+        if u.path in ('/', '/drive'):  # /drive = same page, big drive layout
             with open(os.path.join(DIR, 'index.html'), 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
         if u.path == '/api/drive':
@@ -459,6 +505,10 @@ class H(BaseHTTPRequestHandler):
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'returning': bot.returning,
                                                'crumbs': len(bot.trail.pts)}), 'application/json')
+        if u.path == '/api/sensors':  # drive page, ~5/s
+            t, hz = bot.hz
+            return self.reply(200, json.dumps({'ir': bot.ir, 'hazards': hz if time.monotonic() - t < 0.6 else [],
+                                               'gaps': len(bot.gaps())}), 'application/json')
         if u.path == '/api/settings':
             return self.reply(200, json.dumps(bot.tcfg), 'application/json') if bot.calibrated else self.reply(409, 'calibrate first')
         if u.path == '/api/set':  # live; &save=1 also writes colors.json (sent when a slider is released)
@@ -543,7 +593,7 @@ class H(BaseHTTPRequestHandler):
                     jpg = bot.render(kind)
                     if jpg:
                         self.wfile.write(b'--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
-                    time.sleep(0.1)
+                    time.sleep(0.066 if kind in ('drive', 'dmap') else 0.1)  # driving: ~15 fps
             except (BrokenPipeError, ConnectionResetError):
                 return
         if u.path == '/api/undock':

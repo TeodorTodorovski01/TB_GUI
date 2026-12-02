@@ -115,6 +115,91 @@ class Map:
         return big
 
 
+    def image_up(self, pose, trail=(), route=(), pts=None, gaps=(), px=500, span=6.0):
+        """Driving map: robot in the centre pointing up, span x span m at px x px. pts = live LiDAR points and
+        gaps = too-narrow openings [((fwd, left), (fwd, left))], both in the robot frame (m)."""
+        x, y, th = pose
+        s, c, sn, h = px / span, math.cos(th), math.sin(th), px / 2
+
+        def scr(fwd, left):  # robot frame -> pixel
+            return int(h - left * s), int(h - fwd * s)
+
+        def to_px(p):  # odom -> pixel
+            dx, dy = p[0] - x, p[1] - y
+            return scr(c * dx + sn * dy, -sn * dx + c * dy)
+        img = np.full((SIZE, SIZE, 3), 35, np.uint8)
+        img[self.visited] = (110, 70, 30)
+        img[self.walls()] = (235, 235, 235)
+        # grid cell (col j, row i) -> pixel: the same rotation as scr(), written as one affine warp
+        cx0 = self.origin[0] - x + (0.5 - SIZE / 2) * RES
+        cy0 = self.origin[1] - y + (0.5 - SIZE / 2) * RES
+        M = np.float32([[s * sn * RES, -s * c * RES, h + s * sn * cx0 - s * c * cy0],
+                        [-s * c * RES, -s * sn * RES, h - s * c * cx0 - s * sn * cy0]])
+        big = cv2.warpAffine(img, M, (px, px), flags=cv2.INTER_NEAREST, borderValue=(35, 35, 35))
+        for r in (1, 2):  # 1 m / 2 m rings for scale
+            cv2.circle(big, (int(h), int(h)), int(r * s), (70, 70, 70), 1)
+        for p in trail:
+            cv2.circle(big, to_px(p), 3, (0, 220, 255), -1)
+        line = [(int(h), int(h))] + [to_px(p) for p in route]
+        for a, b in zip(line, line[1:]):
+            cv2.line(big, a, b, (0, 255, 0), 2)
+        if pts is not None:
+            for p in zip(*pts):
+                cv2.circle(big, scr(*p), 2, (0, 140, 255), -1)
+        for p, q in gaps:
+            a, b = scr(*p), scr(*q)
+            cv2.line(big, a, b, (0, 0, 255), 3)
+            cv2.putText(big, f'{math.dist(p, q) * 100:.0f} cm', ((a[0] + b[0]) // 2 + 4, (a[1] + b[1]) // 2 - 4),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 80, 255), 1)
+        r = int(0.17 * s)  # Create3 is 34 cm across
+        cv2.circle(big, (int(h), int(h)), r, (0, 0, 255), 2)
+        cv2.line(big, (int(h), int(h)), (int(h), int(h - r - 8)), (0, 0, 255), 3)
+        return big
+
+
+def scan_points(ranges, angle_min, inc, lidar_yaw, lidar_x, max_r=8.0):
+    """LiDAR returns in the robot frame: (fwd array, left array), metres."""
+    r = np.asarray(ranges, float)
+    a = angle_min + inc * np.arange(len(r)) + lidar_yaw
+    ok = np.isfinite(r) & (r > 0.15) & (r < max_r)
+    return r[ok] * np.cos(a[ok]) + lidar_x, r[ok] * np.sin(a[ok])
+
+
+def narrow_gaps(ranges, angle_min, inc, lidar_yaw, lidar_x, width, max_r=2.0, deeper=0.3, min_w=0.2):
+    """Openings the robot can't fit through: [((fwd, left), (fwd, left))] in the robot frame.
+    An opening = the LiDAR sees past two edges: every beam between them goes at least `deeper` m further than
+    both edges (or gets no return). Its width = distance between the two edge points; kept if under `width`.
+    Slots under min_w (gaps inside one piece of furniture, clutter) are left out: nobody tries those.
+    shortcut: width is measured edge to edge, not the true narrowest point; fine for poles, legs, door frames."""
+    r = [float(v) for v in ranges]  # plain floats: this loop is ~25x faster than on numpy scalars
+    n = len(r)
+    ok = lambda v: 0.15 < v < max_r  # NaN compares False
+    far = lambda v, lim: v == math.inf or (v > lim and v < math.inf)
+    out = []
+    for i in range(n):
+        if not ok(r[i]):
+            continue
+        lim = r[i] + deeper
+        k = (i + 1) % n
+        if not far(r[k], lim):
+            continue  # not an edge: the next beam doesn't go past this one
+        for _ in range(n // 4):  # look up to 90 deg on for the other edge
+            if not far(r[k], lim):
+                break
+            k = (k + 1) % n
+        else:
+            continue
+        j = k
+        if not ok(r[j]) or not all(far(r[(i + m) % n], r[j] + deeper) for m in range(1, (j - i) % n)):
+            continue  # far side is no object in range, or a slanted surface rather than a second object
+        ai, aj = angle_min + inc * i + lidar_yaw, angle_min + inc * j + lidar_yaw
+        p = (r[i] * math.cos(ai) + lidar_x, r[i] * math.sin(ai))
+        q = (r[j] * math.cos(aj) + lidar_x, r[j] * math.sin(aj))
+        if min_w < math.dist(p, q) < width:
+            out.append((p, q))
+    return out
+
+
 class Trail:
     """Breadcrumbs from the undock point: one every STEP m driven."""
     STEP, DOCK_GAP, REACH = 0.3, 0.6, 4.0

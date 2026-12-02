@@ -98,4 +98,37 @@ m.mark_ahead((0.0, 0.0, 0.0))
 for _ in range(50):
     m.update((0.0, 0.0, 0.0), scan_ahead(2.5), AMIN, INC, LIDAR_YAW)
 assert m.bumps[100, 102]
+# --- drive page: narrow gaps from a simulated scan (robot frame; poles = 3 cm radius, wall 2 m ahead)
+LX = -0.04
+def sim_scan(poles, wall_x=2.0, slant=None):
+    r = np.full(N, np.inf)
+    for k in range(N):
+        a = AMIN + k * INC + LIDAR_YAW  # beam angle in the robot frame
+        d, u = np.array([math.cos(a), math.sin(a)]), []
+        if d[0] > 1e-6:
+            u.append((wall_x - LX) / d[0] if slant is None else math.inf)
+        if slant is not None and d[1] > 1e-6:  # wall along the robot's left side, y = slant (seen at a grazing angle)
+            u.append(slant / d[1])
+        for px, py in poles:  # ray / circle
+            o = np.array([LX - px, -py]); b = o @ d; c = o @ o - 0.03 ** 2
+            if b * b - c >= 0 and -b - math.sqrt(b * b - c) > 0:
+                u.append(-b - math.sqrt(b * b - c))
+        r[k] = min(u) if u else np.inf
+    return r
+W = 0.342 + 0.05
+g = explore.narrow_gaps(sim_scan([(1.0, 0.2), (1.0, -0.15)]), AMIN, INC, LIDAR_YAW, LX, W)
+assert len(g) == 1 and 0.25 < math.dist(*g[0]) < 0.35 and all(0.9 < p[0] < 1.1 for p in g[0]), g
+assert explore.narrow_gaps(sim_scan([(1.0, 0.3), (1.0, -0.3)]), AMIN, INC, LIDAR_YAW, LX, W) == [], 'wide gap flagged'
+assert explore.narrow_gaps(sim_scan([], slant=0.5), AMIN, INC, LIDAR_YAW, LX, W) == [], 'grazing wall flagged'
+assert explore.narrow_gaps(sim_scan([]), AMIN, INC, LIDAR_YAW, LX, W) == [], 'plain wall flagged'
+fw, lf = explore.scan_points(sim_scan([(1.0, 0.2)]), AMIN, INC, LIDAR_YAW, LX)
+assert any(abs(a - 0.97) < 0.05 and abs(b - 0.2) < 0.05 for a, b in zip(fw, lf))
+# heading-up map: robot facing +y, an obstacle 1 m along +y is drawn straight above the centre; red line drawn
+m = explore.Map()
+m.cell(0.0, 0.0)
+m.hits[m.cell(0.0, 1.0)] = 15
+img = m.image_up((0.0, 0.0, math.pi / 2), gaps=[((-1.0, 0.2), (-1.0, -0.15))])  # gap behind: keeps the checked pixel clear
+assert tuple(img[250 - 87, 250]) == (235, 235, 235), img[250 - 87, 250]  # cell centre 1.05 m (1 m ring is at 83 px)
+assert tuple(img[250, 250 - 87]) != (235, 235, 235)  # not off to the side
+assert (img[..., 2] > 200).sum() > 50  # red gap line + robot
 print('ok')

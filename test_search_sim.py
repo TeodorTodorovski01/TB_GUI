@@ -62,4 +62,10 @@ visited = bot.map.visited.sum() * explore.RES ** 2
 print(f'closest to a wall: {closest:.2f} m, visited area: {visited:.1f} m2 of 16, last: {bot.status}')
 assert closest > 0.2, closest
 assert visited > 3.0, visited
+# drive view: a gap 1 m straight ahead is drawn as a red line in the middle columns of the camera picture
+fake = types.SimpleNamespace(gaps=lambda: [((1.0, 0.15), (1.0, -0.15))])
+img = server.Bot.render_drive(fake, np.zeros((250, 250, 3), np.uint8))
+ys, xs = np.nonzero((img[..., 2] > 200) & (img[..., 1] < 50))
+assert len(xs) and 150 < xs.mean() < 350 and 250 < ys.mean() < 400, (xs.mean(), ys.mean())  # centre, a bit below the horizon
+print(f'HFOV {math.degrees(server.HFOV):.1f} deg')
 print('ok')

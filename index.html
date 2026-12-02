@@ -57,6 +57,31 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
 #saved tr.active td:first-child{color:#3f3;font-weight:bold}
 #saved .empty{color:#777;font-size:13px}
 @media (max-width:560px){.cards{grid-template-columns:1fr}.views{grid-template-columns:1fr 1fr}}
+/* drive page (/drive): big camera (true 1:1 of the preview) with the side IR sensors left/right, heading-up map below */
+.navbtn{font-size:15px;padding:6px 12px;border-radius:8px;background:#1565c0;color:#fff;text-decoration:none;white-space:nowrap}
+#dview{display:none}
+body.drivemode{max-width:1280px}
+body.drivemode .views, body.drivemode #findcard, body.drivemode #vid{display:none}
+body.drivemode #dview{display:grid;grid-template-columns:110px minmax(0,600px) 110px;gap:8px;justify-content:center}
+body.drivemode .cards{grid-template-columns:1fr;max-width:600px;margin:10px auto 0}
+body.drivemode main{display:flex;flex-direction:column}
+body.drivemode #stop{order:-1}  /* STOP above the video */
+@media (min-width:1150px){body.drivemode main{display:grid;grid-template-columns:auto 320px;gap:0 12px;align-items:start}
+  body.drivemode #stop{grid-column:1/-1;grid-row:1}
+  body.drivemode #dview{grid-column:1;grid-row:2}
+  body.drivemode .cards{grid-column:2;grid-row:2;margin:0}}
+@media (max-width:700px){body.drivemode #dview{grid-template-columns:64px minmax(0,1fr) 64px}}
+.dmain img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
+.dmain img+img{margin-top:8px}
+.dside{display:flex;flex-direction:column;gap:6px}
+.ir{background:#1b1b1b;border-radius:6px;padding:5px 6px;font-size:12px;color:#bbb}
+.ir b{display:block;color:#fff;font-size:15px;font-variant-numeric:tabular-nums}
+.ir i{display:block;height:6px;border-radius:3px;background:#333;margin-top:3px;overflow:hidden}
+.ir i::after{content:'';display:block;height:100%;width:var(--f,0%);background:var(--c,#3c3)}
+#irr .ir i::after{margin-left:auto}
+.hz{border-radius:6px;padding:6px;font-size:13px;font-weight:bold;text-align:center;background:#1b1b1b;color:#555}
+.hz.on{background:#c62828;color:#fff}
+.dnote{font-size:13px;color:#aaa;margin:4px 0 0}
 </style></head><body>
 
 <header>
@@ -64,10 +89,19 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
   <span id="link" class="badge">connecting...</span>
   <span id="dk" class="badge">dock: ?</span>
   <span id="bat" class="badge">battery: ?</span>
+  <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
 </header>
 
 <div id="st">...</div>
 
+<main>
+<section id="dview">
+  <div class="dside" id="irl"></div>
+  <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot"><img id="dmap" alt="LiDAR map, robot in the centre facing up">
+    <p class="dnote">Map: robot in the centre facing up, rings 1 m / 2 m, orange = LiDAR now, white = walls, yellow = breadcrumbs,
+      <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p></div>
+  <div class="dside" id="irr"></div>
+</section>
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
   <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
@@ -77,7 +111,7 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
 <button id="stop">STOP</button>
 
 <div class="cards">
-  <div class="card">
+  <div class="card" id="drivecard">
     <h2>Drive</h2>
     <div class="pad">
       <span></span><button data-x="1" data-z="0" aria-label="forward">&#8593;</button><span></span>
@@ -97,7 +131,7 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
     <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="findcard">
     <h2>Find object <span class="hint" id="tgt"></span></h2>
     <div class="seg" id="modes"><button data-m="color">Colour</button><button data-m="nn">Neural net</button></div>
     <button id="cal" style="width:100%">1. Calibrate (or load a saved target below)</button>
@@ -127,6 +161,7 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
   </div>
 </div>
 
+</main>
 <script>
 const $ = id => document.getElementById(id);
 const say = t => $('st').textContent = t;
@@ -188,7 +223,42 @@ $('home').onclick = () => api('home');
 // views: camera + red box on the target, and the black/white mask (both from server.py)
 // streams come from port 8002 so they never use up the browser's connections to 8000 (STOP)
 const stream = k => `http://${location.hostname}:8002/api/stream?k=${k}&t=${Date.now()}`;
-const resetCam = () => { $('cam').src = stream('view'); $('mask').src = stream('mask'); $('map').src = stream('map'); };
+const DRIVE = location.pathname === '/drive';
+const resetCam = () => {  // only the streams this page shows: each one costs the robot CPU
+  if (DRIVE) { $('dcam').src = stream('drive'); $('dmap').src = stream('dmap'); }
+  else { $('cam').src = stream('view'); $('mask').src = stream('mask'); $('map').src = stream('map'); }
+};
+if (DRIVE) {
+  document.body.classList.add('drivemode');
+  document.title = 'TurtleBot 4 - drive';
+  $('navbtn').textContent = '\u2190 Back'; $('navbtn').href = '/';
+  // IR proximity sensors (Create3 bumper, 7): left ones left of the video, right ones right; front at the top
+  const SIDES = {irl: ['front_center_left', 'front_left', 'left', 'side_left'], irr: ['front_center_right', 'front_right', 'right']};
+  for (const [col, names] of Object.entries(SIDES)) {
+    $(col).innerHTML = `<div class="hz" id="hz_${col}">bump / cliff</div>` +
+      names.map(n => `<div class="ir" id="ir_${n}">${n.replace(/_/g, ' ')}<b>-</b><i></i></div>`).join('');
+  }
+  const HZ = ['REVERSE LIMIT', 'BUMP', 'CLIFF', 'STALL', 'WHEEL DROP', 'NEAR'];  // irobot_create_msgs HazardDetection types
+  const sensors = () => fetch('/api/sensors').then(r => r.json()).then(d => {
+    for (const [n, v] of Object.entries(d.ir)) {
+      const el = $('ir_' + n);
+      if (!el) continue;
+      el.querySelector('b').textContent = v;
+      const f = Math.min(1, Math.sqrt(v / 3000));  // sqrt: small readings still visible, close ones fill the bar
+      el.style.setProperty('--f', (f * 100).toFixed(0) + '%');
+      el.style.setProperty('--c', v > 1000 ? '#e53935' : v > 200 ? '#fb8c00' : '#43a047');
+    }
+    // hazards by side: frame ids like bump_front_left, cliff_side_right; centre / no side = both
+    for (const [col, word] of [['irl', 'left'], ['irr', 'right']]) {
+      const h = d.hazards.filter(([, f]) => f.includes(word) || !/left|right/.test(f));
+      const el = $('hz_' + col);
+      el.classList.toggle('on', h.length > 0);
+      el.textContent = h.length ? [...new Set(h.map(([t]) => HZ[t] || 'HAZARD'))].join(' + ') : 'bump / cliff';
+    }
+    $('ngaps').textContent = d.gaps;
+  }).catch(() => {});
+  setInterval(sensors, 200);
+}
 $('clearmap').onclick = () => api('clearmap');
 $('vid').onclick = resetCam;
 resetCam();

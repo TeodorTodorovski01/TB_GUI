@@ -10,9 +10,20 @@ Runs on the robot from `/home/ubuntu/webui` via `tb4web.service` (`start.sh`). P
 - **Camera auto exposure**: `r_set_man_exposure: false` in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/oakd_pro.yaml` (was fixed 33 ms / ISO 1600, washed out in bright
   rooms; that version saved next to it as `oakd_pro.yaml.manual-exposure`). Also reset by an `apt upgrade`.
-- **Bumpers / cliffs / lifted**: uncomment `hazard_detection` and `kidnap_status` in
+- **Bumpers / cliffs / lifted / IR sensors**: uncomment `hazard_detection`, `kidnap_status` and `ir_intensity` in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/republisher.yaml`, then `sudo systemctl restart turtlebot4`.
   An `apt upgrade` of `turtlebot4_bringup` resets this file. Original saved on the robot as `~/republisher.yaml.orig`.
+
+## Drive page (`/drive`, *Drive mode* button)
+
+Camera at 2x in its true 1:1 shape (the preview is the centre square of the 16:9 picture, ~42 deg wide), the
+Create3's 7 IR proximity sensors left / right of it, bump / cliff per side, and a LiDAR map with the robot in the
+centre facing up (live LiDAR points, walls, breadcrumbs, 1 m / 2 m rings). Openings the LiDAR sees between two
+objects that are narrower than the robot + 5 cm (39 cm) and at least 20 cm wide get a red line with the width, on
+the map and projected onto the video (pinhole camera from the spec FOV and the URDF camera pose).
+
+Reverse limit: set on the Create3 itself (`safety_override` in its web page at 192.168.186.2, *ROS 2 Parameters
+File*), not from the Pi: the republisher can't forward parameter services (adding them crash-loops it).
 
 ## Light adaptation
 
