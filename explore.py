@@ -41,6 +41,15 @@ class Map:
         if c:
             self.hits[max(0, c[0] - 1):c[0] + 2, max(0, c[1] - 1):c[1] + 2] = 50
 
+    def clear(self, p, q, r=2):
+        """True if the straight line p -> q (odom x, y) has no obstacle within r cells (robot width)."""
+        n = int(math.hypot(q[0] - p[0], q[1] - p[1]) / (RES / 2)) + 1
+        for t in np.linspace(0, 1, n):
+            c = self.cell(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
+            if c and self.hits[max(0, c[0] - r):c[0] + r + 1, max(0, c[1] - r):c[1] + r + 1].max() >= 2:
+                return False
+        return True
+
     def pick_heading(self, pose, open_dist):
         """Direction to explore (rad, robot frame, + = left): open on the LiDAR and least visited.
         open_dist(angle) -> free distance in that direction. None if every direction is blocked."""
@@ -58,8 +67,9 @@ class Map:
                 best = (score, a)
         return best and best[1]
 
-    def image(self, pose):
-        """BGR picture of the 8 x 8 m around the robot: dark = unknown, blue = visited, white = obstacle."""
+    def image(self, pose, trail=(), route=()):
+        """BGR picture of the 8 x 8 m around the robot: dark = unknown, blue = visited, white = obstacle,
+        yellow = breadcrumbs, green = way home while returning."""
         x, y, th = pose
         i, j = self.cell(x, y) or (SIZE // 2, SIZE // 2)
         img = np.full((SIZE, SIZE, 3), 35, np.uint8)
@@ -69,9 +79,45 @@ class Map:
         big = cv2.resize(img[i0:i0 + VIEW, j0:j0 + VIEW][::-1], (VIEW * SCALE, VIEW * SCALE),
                          interpolation=cv2.INTER_NEAREST)
         px, py = (j - j0) * SCALE + 1, (VIEW - 1 - (i - i0)) * SCALE + 1  # rows flipped so +y is up
+
+        def to_px(p):  # odom point -> pixel in this window
+            pi, pj = (p[1] - self.origin[1]) / RES + SIZE / 2, (p[0] - self.origin[0]) / RES + SIZE / 2
+            return int((pj - j0) * SCALE + 1), int((VIEW - (pi - i0)) * SCALE + 1)
+        for p in trail:
+            cv2.circle(big, to_px(p), 2, (0, 220, 255), -1)
+        pts = [(px, py)] + [to_px(p) for p in route]
+        for a, b in zip(pts, pts[1:]):
+            cv2.line(big, a, b, (0, 255, 0), 2)
         cv2.circle(big, (px, py), 6, (0, 0, 255), -1)
         cv2.line(big, (px, py), (int(px + 14 * math.cos(th)), int(py - 14 * math.sin(th))), (0, 0, 255), 2)
         return big
+
+
+class Trail:
+    """Breadcrumbs from the undock point: one every STEP m driven."""
+    STEP, DOCK_GAP, REACH = 0.3, 0.6, 4.0
+
+    def __init__(self, start=None):
+        self.pts = [start] if start else []
+
+    def add(self, x, y):
+        if not self.pts or math.hypot(x - self.pts[-1][0], y - self.pts[-1][1]) >= self.STEP:
+            self.pts.append((x, y))
+
+    def route(self, x, y, clear):
+        """Way back from (x, y): from each point jump to the crumb nearest the start that has a clear straight
+        line (clear(p, q) -> bool), so loops and detours are cut. Stops DOCK_GAP m short of the start (the dock),
+        where the Create3 Dock action takes over."""
+        s = self.pts[0]
+        pts = [p for p in self.pts[::-1] if math.hypot(p[0] - s[0], p[1] - s[1]) >= self.DOCK_GAP]
+        out, cur, i = [], (x, y), 0
+        while i < len(pts):
+            near = [k for k in range(len(pts) - 1, i - 1, -1)
+                    if math.hypot(pts[k][0] - cur[0], pts[k][1] - cur[1]) <= self.REACH]
+            j = next((k for k in near if clear(cur, pts[k])), i)  # none clear: just take the next crumb
+            out.append(pts[j])
+            cur, i = pts[j], j + 1
+        return out
 
 
 def angle_diff(a, b):

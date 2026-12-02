@@ -42,4 +42,21 @@ m.mark_ahead((0.0, 0.0, 0.0))
 assert m.hits[100, 102] == 50
 assert m.image((0.0, 0.0, 0.3)).shape == (240, 240, 3)
 assert abs(explore.angle_diff(0.1, 2 * math.pi - 0.1) - 0.2) < 1e-9
+# breadcrumbs: one per 0.3 m
+t = explore.Trail((0.0, 0.0))
+for x in np.arange(0, 3.01, 0.05):
+    t.add(x, 0.0)
+for y in np.arange(0, 3.01, 0.05):
+    t.add(3.0, y)
+assert 18 <= len(t.pts) <= 22, len(t.pts)
+# L-shaped trail, open room: go straight to the last crumb before the dock (one diagonal leg)
+r = t.route(3.0, 3.0, explore.Map().clear)
+assert len(r) == 1 and math.hypot(*r[0]) >= explore.Trail.DOCK_GAP, r
+# wall across the diagonal: must go back via the corner
+m = explore.Map(); m.cell(0, 0)
+for k in np.arange(0.5, 2.6, 0.05):
+    c = m.cell(k, 3.0 - k); m.hits[c] = 50
+r = t.route(3.0, 3.0, m.clear)
+assert any(abs(p[0] - 3.0) < 0.31 and p[1] < 0.6 for p in r), r  # passes near the corner (3, 0)
+assert all(m.clear(a, b) for a, b in zip([(3.0, 3.0)] + r, r)), 'route crosses the wall'
 print('ok')

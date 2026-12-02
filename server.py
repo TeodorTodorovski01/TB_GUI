@@ -50,7 +50,8 @@ class Bot(Node):
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
         self.docked = self.battery = None  # None until the base reports
         self.charging = False
-        self.create_subscription(DockStatus, '/dock_status', lambda m: setattr(self, 'docked', m.is_docked), qos_profile_sensor_data)
+        self.create_subscription(DockStatus, '/dock_status', self.on_dock, qos_profile_sensor_data)
+        self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
         self.samples, self.searching, self.turn = [], False, 1.0
         self.lock = threading.Lock()  # STOP and the search step never interleave
@@ -69,23 +70,42 @@ class Bot(Node):
     def on_odom(self, m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         self.pose = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+        if self.docked is False:
+            self.trail.add(p.x, p.y)  # breadcrumbs while off the dock
+
+    def on_dock(self, m):
+        if self.docked and not m.is_docked and self.pose:  # just left the dock: new trail starts here
+            self.trail = explore.Trail(self.pose[:2])
+        self.docked = m.is_docked
+
+    def start_return(self, msg):
+        """Follow the breadcrumbs home (caller holds the lock). False if there is no trail."""
+        if not self.trail.pts or self.pose is None:
+            return False
+        self.drive(0.0, 0.0)  # route planning can take a moment
+        self.route = self.trail.route(self.pose[0], self.pose[1], self.map.clear)
+        self.searching, self.returning, self.mode, self.status = False, True, 'home', msg
+        return True
 
     def on_hazard(self, m):
         """Bumper / cliff / stall: back off and pick a new way. Wheel drop: stop the search."""
         kinds = {d.type for d in m.detections}
         with self.lock:
-            if not self.searching:
+            if not (self.searching or self.returning):
                 return  # manual driving: the Create3's own reflexes handle it
             if HazardDetection.WHEEL_DROP in kinds:
                 return self.stop_search('wheel dropped (lifted?) - stopped')
             if kinds & {HazardDetection.BUMP, HazardDetection.CLIFF, HazardDetection.STALL} and self.mode != 'backoff':
                 if self.pose:
                     self.map.mark_ahead(self.pose)
+                self.bumps += self.returning
+                if self.bumps > 3:
+                    return self.stop_search('bumped 4 times on the way home - stopped, drive it manually')
                 self.mode, self.until, self.status = 'backoff', time.monotonic() + 1.0, 'bump/cliff - backing off'
                 self.drive(0.0, 0.0)
 
     def on_kidnap(self, m):
-        if m.is_kidnapped and self.searching:
+        if m.is_kidnapped and (self.searching or self.returning):
             with self.lock:
                 self.stop_search('robot lifted - stopped')
 
@@ -145,7 +165,8 @@ class Bot(Node):
     def render(self, kind):
         """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
         if kind == 'map':
-            return self.pose and cv2.imencode('.jpg', self.map.image(self.pose), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else ())
+            return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         f, r = self.frame, self.ranges
         if f is None:
             return None
@@ -161,13 +182,13 @@ class Bot(Node):
         return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
 
     def stop_search(self, msg):
-        self.searching, self.status = False, msg
+        self.searching, self.returning, self.status = False, False, msg
         self.drive(0.0, 0.0)
 
     def estop(self):
         """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s."""
         with self.lock:
-            self.searching, self.status = False, 'STOPPED'
+            self.searching, self.returning, self.status = False, False, 'STOPPED'
             self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
             for g in self.goals:
                 g.cancel_goal_async()
@@ -178,6 +199,46 @@ class Bot(Node):
         with self.lock:
             if self.searching:
                 self._search_step()
+            elif self.returning:
+                self._return_step()
+
+    def _return_step(self):
+        """Drive the breadcrumb route home, then face the dock and hand over to the Create3 Dock action."""
+        now = time.monotonic()
+        if now - self.seen > 2.0:
+            return self.stop_search('connection lost - stopped')
+        if self.scan is None or self.pose is None:
+            return self.stop_search('no LiDAR/odometry data')
+        if self.mode == 'backoff':
+            if now < self.until:
+                return self.drive(-0.05, 0.0)
+            self.start_return('bumped - re-planned the way home')  # map now has the obstacle
+        return self.return_step()
+
+    def return_step(self):
+        x, y, yaw = self.pose
+        if self.route:
+            tx, ty = self.route[0]
+            d = math.hypot(tx - x, ty - y)
+            if d < (0.15 if len(self.route) == 1 else 0.25):
+                self.route.pop(0)
+                return
+        else:  # last crumb reached: turn to the dock (trail start), then dock
+            tx, ty = self.trail.pts[0]
+        e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
+        if abs(e) > (0.3 if self.route else 0.1):
+            self.status = f'returning: turning ({len(self.route)} waypoints left)'
+            return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
+        if not self.route:
+            self.drive(0.0, 0.0)
+            ok = self.act(self.dock_c, Dock.Goal())
+            self.returning = False
+            self.status = 'home - docking...' if ok else 'home, but the dock action is not available'
+            return
+        if self.lidar(0.0, math.radians(25)) < 0.35:
+            return self.stop_search('way home is blocked - drive around it and press Return again')
+        self.status = f'returning ({len(self.route)} waypoints left)'
+        self.drive(min(0.2, 0.5 * d + 0.05), clamp(1.5 * e, -0.6, 0.6))
 
     def _search_step(self):
         """Target in view: drive to it. Otherwise explore: spin 360 (camera looks around), pick the most open,
@@ -187,8 +248,8 @@ class Bot(Node):
             return self.stop_search('connection lost - stopped')
         if self.frame is None or self.scan is None or self.pose is None:
             return self.stop_search('no camera/LiDAR/odometry data')
-        if self.battery is not None and self.battery < 10:
-            return self.stop_search('battery low - stopped')
+        if self.battery is not None and self.battery < 15:
+            return self.start_return('battery low - returning to dock') or self.stop_search('battery low - stopped')
         if self.mode == 'backoff':  # Create3 allows up to 10 cm of reverse; 1 s at 5 cm/s stays inside that
             if now < self.until:
                 return self.drive(-0.05, 0.0)
@@ -282,7 +343,8 @@ class H(BaseHTTPRequestHandler):
             bot.seen = time.monotonic()
             return self.reply(200, json.dumps({'docked': bot.docked, 'battery': bot.battery, 'charging': bot.charging, 'status': bot.status,
                                                'shots': len(bot.samples), 'calibrated': bool(bot.ranges),
-                                               'searching': bot.searching}), 'application/json')
+                                               'searching': bot.searching, 'returning': bot.returning,
+                                               'crumbs': len(bot.trail.pts)}), 'application/json')
         if u.path == '/api/settings':
             return self.reply(200, json.dumps(bot.cfg), 'application/json') if bot.cfg else self.reply(409, 'calibrate first')
         if u.path == '/api/set':  # live; &save=1 also writes colors.json (sent when a slider is released)
@@ -305,6 +367,13 @@ class H(BaseHTTPRequestHandler):
                 bot.mode, bot.spun, bot.last_yaw = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0
                 bot.searching, bot.status = True, 'searching...'
             return self.reply(200, bot.status)
+        if u.path == '/api/home':
+            if bot.docked:
+                return self.reply(409, 'already docked')
+            with bot.lock:
+                bot.bumps = 0
+                ok = bot.start_return('returning to dock...')
+            return self.reply(200, bot.status) if ok else self.reply(409, 'no breadcrumb trail (undock first)')
         if u.path == '/api/clearmap':
             bot.map = explore.Map(); return self.reply(200, 'map cleared')
         if u.path == '/api/stream':  # MJPEG, ~10 fps, until the browser closes it

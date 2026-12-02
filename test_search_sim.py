@@ -15,7 +15,7 @@ def wall_dist(x, y, a):
 
 
 bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
-                            searching=True, status='', cmd=(0.0, 0.0))
+                            searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)))
 bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
 bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'status', msg), bot.drive(0, 0))
 bot.lidar = lambda b, half: min(wall_dist(bot.pose[0], bot.pose[1], bot.pose[2] + b + d) for d in np.linspace(-half, half, 7))
@@ -26,6 +26,7 @@ for k in range(3000):  # 300 s
     x, y, th = bot.pose
     ranges = [wall_dist(x, y, AMIN + i * INC + server.LIDAR_YAW + th) for i in range(N)]
     bot.map.update(bot.pose, ranges, AMIN, INC, server.LIDAR_YAW)
+    bot.trail.add(x, y)
     step(k * dt)
     assert bot.searching, bot.status
     v, w = bot.cmd
@@ -33,6 +34,27 @@ for k in range(3000):  # 300 s
         assert bot.lidar(0.0, math.radians(25)) >= 0.45 - 0.15 * dt, 'drove at a close wall'
     bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
     closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
+# --- return home along the breadcrumbs, then hand over to the Dock action
+docked = []
+bot.dock_c, bot.act = 'dock', lambda c, g: docked.append(c) or True
+assert server.Bot.start_return(bot, 'test'), 'no trail'
+assert bot.route, 'empty route'
+far = math.hypot(bot.pose[0], bot.pose[1])
+for k in range(2000):
+    x, y, th = bot.pose
+    server.Bot.return_step(bot)
+    if docked:
+        break
+    assert bot.returning, bot.status
+    v, w = bot.cmd
+    if v > 0:
+        assert bot.lidar(0.0, math.radians(25)) >= 0.35 - 0.2 * dt, 'drove at a close wall'
+    bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
+    closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
+home = math.hypot(bot.pose[0], bot.pose[1])
+facing = abs(explore.angle_diff(math.atan2(-bot.pose[1], -bot.pose[0]), bot.pose[2]))
+print(f'return: started {far:.2f} m from the dock, docked after {k * dt:.0f} s at {home:.2f} m, facing error {facing:.2f} rad')
+assert docked and explore.Trail.DOCK_GAP - 0.2 < home < 1.0 and facing < 0.15
 visited = bot.map.visited.sum() * explore.RES ** 2
 print(f'closest to a wall: {closest:.2f} m, visited area: {visited:.1f} m2 of 16, last: {bot.status}')
 assert closest > 0.2, closest

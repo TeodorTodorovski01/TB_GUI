@@ -61,7 +61,7 @@ body.calib #calpanel{display:block}
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
   <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
-  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m (blue = visited)</span></div>
+  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m: blue visited, yellow trail, green way home</span></div>
 </div>
 
 <button id="stop">STOP</button>
@@ -83,6 +83,7 @@ body.calib #calpanel{display:block}
     <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
       <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
+    <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button></div>
     <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
   </div>
 
@@ -158,6 +159,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => { if (e.key === held) { held = null; unlight(); halt(); } });
 $('undock').onclick = () => api('undock');
 $('dock').onclick = () => api('dock');
+$('home').onclick = () => api('home');
 
 // views: camera + red box on the target, and the black/white mask (both from server.py)
 // streams come from port 8002 so they never use up the browser's connections to 8000 (STOP)
@@ -209,6 +211,8 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   $('dock').disabled = i.docked === true;
   $('undock').disabled = i.docked === false;
+  $('home').disabled = i.docked !== false || !i.crumbs || i.returning;
+  $('home').textContent = i.returning ? 'Returning... (STOP to cancel)' : `\u2302 Return to dock (${i.crumbs} crumbs)`;
   if (!timer) say(i.status);
   const n = i.shots % 4 || (i.shots && 4);
   $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);
