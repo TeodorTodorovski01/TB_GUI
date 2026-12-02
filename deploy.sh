@@ -1,0 +1,15 @@
+#!/bin/bash
+# From the PC: back up the robot's web UI, copy this version, restart it, check it answers.
+#   ./deploy.sh [robot ip]          ./deploy.sh [robot ip] --rollback   (puts the newest backup back)
+set -e
+IP=${1:-192.168.110.160}; H=ubuntu@$IP
+cd "$(dirname "$0")"
+if [ "$2" = --rollback ]; then
+  ssh $H 'B=$(ls -d ~/webui.prev-* | tail -1); echo "restoring $B"; rm -rf ~/webui && cp -a "$B" ~/webui'
+else
+  ssh $H 'cp -a ~/webui ~/webui.prev-$(date +%Y%m%d-%H%M%S) && ls -d ~/webui.prev-* | head -n -5 | xargs -r rm -rf'  # keep 5
+  scp -q server.py explore.py vision.py nn.py runs.py index.html robot.svg start.sh setup_usb.sh setup_oakd_nn.sh $H:webui/
+fi
+ssh -t $H 'sudo systemctl kill -s KILL tb4web; sudo systemctl restart tb4web'
+for i in $(seq 20); do curl -s -m2 "http://$IP:8000/api/info" | grep -q status && { echo "up: http://$IP:8000"; exit 0; }; sleep 2; done
+echo "not answering - see: ssh $H journalctl -u tb4web -n 50"; exit 1
