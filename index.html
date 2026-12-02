@@ -14,7 +14,7 @@ h1{font-size:20px;margin:0 auto 0 0}
 @keyframes chg{from{background-position:0% 0}to{background-position:40% 0}}
 @media (prefers-reduced-motion:reduce){.badge.chg{animation:none}}
 #st{background:#1c2a3a;border-left:4px solid #4a90e2;padding:10px 12px;border-radius:6px;margin-bottom:10px;font-size:16px;min-height:42px}
-.views{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.views{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .view{position:relative}
 .view img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
 .view span{position:absolute;left:6px;top:6px;background:#000a;padding:2px 8px;border-radius:4px;font-size:13px}
@@ -46,7 +46,7 @@ body.calib #calpanel{display:block}
 #swatch{height:12px;border-radius:6px;margin:6px 0}
 .dots{font-size:22px;letter-spacing:4px;color:#3f3}
 #find{background:#1565c0;width:100%;margin-top:8px}
-@media (max-width:560px){.cards{grid-template-columns:1fr}}
+@media (max-width:560px){.cards{grid-template-columns:1fr}.views{grid-template-columns:1fr 1fr}}
 </style></head><body>
 
 <header>
@@ -61,6 +61,7 @@ body.calib #calpanel{display:block}
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
   <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
+  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m (blue = visited)</span></div>
 </div>
 
 <button id="stop">STOP</button>
@@ -82,7 +83,7 @@ body.calib #calpanel{display:block}
     <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
       <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
     <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
-    <div class="row"><button id="vid">Reset video</button></div>
+    <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
   </div>
 
   <div class="card">
@@ -161,7 +162,8 @@ $('dock').onclick = () => api('dock');
 // views: camera + red box on the target, and the black/white mask (both from server.py)
 // streams come from port 8002 so they never use up the browser's connections to 8000 (STOP)
 const stream = k => `http://${location.hostname}:8002/api/stream?k=${k}&t=${Date.now()}`;
-const resetCam = () => { $('cam').src = stream('view'); $('mask').src = stream('mask'); };
+const resetCam = () => { $('cam').src = stream('view'); $('mask').src = stream('mask'); $('map').src = stream('map'); };
+$('clearmap').onclick = () => api('clearmap');
 $('vid').onclick = resetCam;
 resetCam();
 
@@ -213,7 +215,7 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   $('cap').textContent = n < 4 ? `Capture ${n + 1}/4` : 'Capture again';
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
-  $('findhint').textContent = i.calibrated ? (i.docked ? 'Undock before searching.' : 'Ready. The robot will turn to find the object.') : 'Calibrate first.';
+  $('findhint').textContent = i.calibrated ? (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then explores open, unvisited areas. Bumps / cliffs make it back off.') : 'Calibrate first.';
 }).catch(() => set($('link'), 'offline', 'bad'));
 poll(); setInterval(poll, 1000);
 </script></body></html>

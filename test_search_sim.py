@@ -1,0 +1,40 @@
+"""Run the real search state machine (server.Bot) on a simulated robot in a 4 x 4 m room. Needs ROS (run on the Pi)."""
+import math, types
+import numpy as np
+import server, explore
+
+W = 2.0  # room is -2..2 m in x and y
+N, AMIN, INC = 720, -math.pi, 2 * math.pi / 720
+
+
+def wall_dist(x, y, a):
+    """Distance from (x, y) along angle a to the room walls."""
+    c, s = math.cos(a), math.sin(a)
+    return min([(W - x) / c if c > 1e-9 else math.inf, (-W - x) / c if c < -1e-9 else math.inf,
+                (W - y) / s if s > 1e-9 else math.inf, (-W - y) / s if s < -1e-9 else math.inf])
+
+
+bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
+                            searching=True, status='', cmd=(0.0, 0.0))
+bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
+bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'status', msg), bot.drive(0, 0))
+bot.lidar = lambda b, half: min(wall_dist(bot.pose[0], bot.pose[1], bot.pose[2] + b + d) for d in np.linspace(-half, half, 7))
+step = lambda now: server.Bot.explore_step(bot, now)
+
+closest, dt = math.inf, 0.1
+for k in range(3000):  # 300 s
+    x, y, th = bot.pose
+    ranges = [wall_dist(x, y, AMIN + i * INC + server.LIDAR_YAW + th) for i in range(N)]
+    bot.map.update(bot.pose, ranges, AMIN, INC, server.LIDAR_YAW)
+    step(k * dt)
+    assert bot.searching, bot.status
+    v, w = bot.cmd
+    if v > 0:
+        assert bot.lidar(0.0, math.radians(25)) >= 0.45 - 0.15 * dt, 'drove at a close wall'
+    bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
+    closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
+visited = bot.map.visited.sum() * explore.RES ** 2
+print(f'closest to a wall: {closest:.2f} m, visited area: {visited:.1f} m2 of 16, last: {bot.status}')
+assert closest > 0.2, closest
+assert visited > 3.0, visited
+print('ok')

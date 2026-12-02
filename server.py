@@ -9,17 +9,20 @@ from rclpy.action import ActionClient
 from rclpy.qos import qos_profile_sensor_data
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from irobot_create_msgs.action import Undock, Dock
-from irobot_create_msgs.msg import DockStatus
+# hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
+from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus
 import vision
+import explore
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CALIB = os.path.join(DIR, 'colors.json')
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
 SHOTS = 4
 HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if LiDAR distance to target looks off
-LIDAR_YAW = math.pi / 2  # TB4 rplidar_link faces 90 deg left of base_link (turtlebot4_description); verify: tf2_echo base_link rplidar_link
+LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
@@ -40,7 +43,11 @@ class Bot(Node):
         self.bridge, self.frame, self.scan = CvBridge(), None, None
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw',
                                  lambda m: setattr(self, 'frame', self.bridge.imgmsg_to_cv2(m, 'bgr8')), qos_profile_sensor_data)
-        self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data)
+        self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.pose, self.map, self.mode = None, explore.Map(), 'spin'  # pose = (x, y, yaw) from /odom
+        self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
+        self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
+        self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
         self.docked = self.battery = None  # None until the base reports
         self.charging = False
         self.create_subscription(DockStatus, '/dock_status', lambda m: setattr(self, 'docked', m.is_docked), qos_profile_sensor_data)
@@ -53,6 +60,34 @@ class Bot(Node):
         self.cfg, self.shape = c.get('cfg'), c.get('shape')  # cfg: colour + DEFAULTS keys, None = not calibrated
         self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
         self.create_timer(0.1, self.search_step)
+
+    def on_scan(self, m):
+        self.scan = m
+        if self.pose:
+            self.map.update(self.pose, m.ranges, m.angle_min, m.angle_increment, LIDAR_YAW)
+
+    def on_odom(self, m):
+        p, q = m.pose.pose.position, m.pose.pose.orientation
+        self.pose = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+
+    def on_hazard(self, m):
+        """Bumper / cliff / stall: back off and pick a new way. Wheel drop: stop the search."""
+        kinds = {d.type for d in m.detections}
+        with self.lock:
+            if not self.searching:
+                return  # manual driving: the Create3's own reflexes handle it
+            if HazardDetection.WHEEL_DROP in kinds:
+                return self.stop_search('wheel dropped (lifted?) - stopped')
+            if kinds & {HazardDetection.BUMP, HazardDetection.CLIFF, HazardDetection.STALL} and self.mode != 'backoff':
+                if self.pose:
+                    self.map.mark_ahead(self.pose)
+                self.mode, self.until, self.status = 'backoff', time.monotonic() + 1.0, 'bump/cliff - backing off'
+                self.drive(0.0, 0.0)
+
+    def on_kidnap(self, m):
+        if m.is_kidnapped and self.searching:
+            with self.lock:
+                self.stop_search('robot lifted - stopped')
 
     def on_battery(self, m):
         self.battery = round(m.percentage * 100)
@@ -108,7 +143,9 @@ class Bot(Node):
         return min((r for r in rs if s.range_min < r < s.range_max), default=math.inf)
 
     def render(self, kind):
-        """JPEG of the camera with a box on the target ('view') or of the black/white mask ('mask')."""
+        """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
+        if kind == 'map':
+            return self.pose and cv2.imencode('.jpg', self.map.image(self.pose), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
         f, r = self.frame, self.ranges
         if f is None:
             return None
@@ -143,14 +180,23 @@ class Bot(Node):
                 self._search_step()
 
     def _search_step(self):
-        if time.monotonic() - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
+        """Target in view: drive to it. Otherwise explore: spin 360 (camera looks around), pick the most open,
+        least visited direction on the map, turn, drive up to 1 m, repeat. Bumps/cliffs: back off, pick again."""
+        now = time.monotonic()
+        if now - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
             return self.stop_search('connection lost - stopped')
-        if self.frame is None or self.scan is None:
-            return self.stop_search('no camera/LiDAR data')
+        if self.frame is None or self.scan is None or self.pose is None:
+            return self.stop_search('no camera/LiDAR/odometry data')
+        if self.battery is not None and self.battery < 10:
+            return self.stop_search('battery low - stopped')
+        if self.mode == 'backoff':  # Create3 allows up to 10 cm of reverse; 1 s at 5 cm/s stays inside that
+            if now < self.until:
+                return self.drive(-0.05, 0.0)
+            self.mode = 'pick'
         hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
         if hit is None:
-            self.status = 'searching...'
-            return self.drive(0.0, 0.5 * self.turn)
+            return self.explore_step(now)
+        self.mode = 'track'
         err, area, _ = hit
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
         dist = self.lidar(-err * HFOV / 2, math.radians(3))
@@ -159,6 +205,35 @@ class Bot(Node):
         x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
         self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
         self.drive(x, clamp(-1.2 * err, -0.8, 0.8))
+
+    def explore_step(self, now):
+        x, y, yaw = self.pose
+        if self.mode == 'track':  # just lost the target: look around, turning toward where it was last seen
+            self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
+        if self.mode == 'spin':
+            self.spun += abs(explore.angle_diff(yaw, self.last_yaw))
+            self.last_yaw = yaw
+            if self.spun < 2 * math.pi:
+                self.status = 'searching: looking around'
+                return self.drive(0.0, 0.5 * self.turn)
+            self.mode = 'pick'
+        if self.mode == 'pick':
+            a = self.map.pick_heading(self.pose, lambda b: self.lidar(b, math.radians(15)))
+            if a is None:
+                return self.stop_search('boxed in - stopped')
+            self.goal_yaw, self.mode = yaw + a, 'turn'
+        if self.mode == 'turn':
+            e = explore.angle_diff(self.goal_yaw, yaw)
+            if abs(e) > 0.1:
+                self.status = 'searching: turning to open space'
+                return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
+            self.mode, self.leg, self.until = 'drive', (x, y), now + 12.0
+        # drive: up to 1 m, stop early if anything is close in front (LiDAR) or it takes too long
+        if math.hypot(x - self.leg[0], y - self.leg[1]) > 1.0 or now > self.until or self.lidar(0.0, math.radians(25)) < 0.45:
+            self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
+            return self.drive(0.0, 0.0)
+        self.status = 'searching: exploring'
+        self.drive(0.15, 0.0)
 
     def drive(self, x, z):
         m = TwistStamped()
@@ -226,7 +301,12 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'calibrate first')
             if bot.docked:
                 return self.reply(409, 'undock first')
-            bot.searching, bot.status = True, 'searching...'; return self.reply(200, bot.status)
+            with bot.lock:
+                bot.mode, bot.spun, bot.last_yaw = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0
+                bot.searching, bot.status = True, 'searching...'
+            return self.reply(200, bot.status)
+        if u.path == '/api/clearmap':
+            bot.map = explore.Map(); return self.reply(200, 'map cleared')
         if u.path == '/api/stream':  # MJPEG, ~10 fps, until the browser closes it
             kind = q.get('k', ['view'])[0]
             self.send_response(200)
@@ -246,9 +326,10 @@ class H(BaseHTTPRequestHandler):
             ok = bot.act(bot.dock_c, Dock.Goal()); return self.reply(200 if ok else 503, 'docking...' if ok else 'dock not available')
         self.reply(404, 'not found')
 
-rclpy.init()
-bot = Bot()
-threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
-# video streams on 8002: browsers allow ~6 connections per host:port, streams must not starve STOP on 8000
-threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8002), H).serve_forever, daemon=True).start()
-ThreadingHTTPServer(('0.0.0.0', 8000), H).serve_forever()
+if __name__ == '__main__':  # importable for tests
+    rclpy.init()
+    bot = Bot()
+    threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
+    # video streams on 8002: browsers allow ~6 connections per host:port, streams must not starve STOP on 8000
+    threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8002), H).serve_forever, daemon=True).start()
+    ThreadingHTTPServer(('0.0.0.0', 8000), H).serve_forever()
