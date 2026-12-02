@@ -25,6 +25,8 @@ HFOV = math.radians(69)  # shortcut: OAK-D RGB FOV from spec sheet, measure if L
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
+BODY = 0.21              # m, LiDAR centre to the robot's front edge (LiDAR 4 cm behind centre + 17 cm Create3 radius)
+RETURN_CLEAR = BODY + 0.10  # way home counts as blocked when something is 10 cm from the bumper
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
           'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
@@ -235,7 +237,7 @@ class Bot(Node):
             self.returning = False
             self.status = 'home - docking...' if ok else 'home, but the dock action is not available'
             return
-        if self.lidar(0.0, math.radians(25)) < 0.35:
+        if self.lidar(0.0, math.radians(25)) < RETURN_CLEAR:
             return self.stop_search('way home is blocked - drive around it and press Return again')
         self.status = f'returning ({len(self.route)} waypoints left)'
         self.drive(min(0.2, 0.5 * d + 0.05), clamp(1.5 * e, -0.6, 0.6))

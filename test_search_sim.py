@@ -48,7 +48,7 @@ for k in range(2000):
     assert bot.returning, bot.status
     v, w = bot.cmd
     if v > 0:
-        assert bot.lidar(0.0, math.radians(25)) >= 0.35 - 0.2 * dt, 'drove at a close wall'
+        assert bot.lidar(0.0, math.radians(25)) >= server.RETURN_CLEAR - 0.2 * dt, 'drove at a close wall'
     bot.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
     closest = min(closest, W - max(abs(bot.pose[0]), abs(bot.pose[1])))
 home = math.hypot(bot.pose[0], bot.pose[1])
