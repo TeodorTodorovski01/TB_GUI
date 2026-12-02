@@ -167,6 +167,7 @@ TUNE.forEach(([k]) => {
 $('t_shape_on').onchange = e => setCfg('shape_on', e.target.checked ? 1 : 0, true);
 const loadCfg = () => fetch('/api/settings').then(r => r.ok ? r.json() : null)
   .then(c => { $('tune').hidden = !c; if (c) fill(c); }).catch(() => {});
+loadCfg();
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
 
@@ -182,7 +183,7 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   const n = i.shots % 4 || (i.shots && 4);
   $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);
   $('cap').textContent = n < 4 ? `Capture ${n + 1}/4` : 'Capture again';
-  $('find').disabled = !i.calibrated || i.searching;
+  $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
   $('findhint').textContent = i.calibrated ? (i.docked ? 'Undock before searching.' : 'Ready. The robot will turn to find the object.') : 'Calibrate first.';
 }).catch(() => set($('link'), 'offline', 'bad'));
