@@ -35,6 +35,7 @@ STANDBY_AFTER = 60.0     # s: on the dock it sleeps (standby: LiDAR motor off, c
                          # docks, and again this long after the last thing done on the page (Wake, Calibrate, ...)
 LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
+DMAP_SPANS = (2.0, 3.0, 4.0, 6.0)  # m across the drive map (zoom buttons); each one is drawn and cached separately
 RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
@@ -397,23 +398,23 @@ class Bot(Node):
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         return img
 
-    def jpeg(self, kind):
-        """Picture for the page, drawn at most every RENDER_DT[kind] however many viewers ask."""
+    def jpeg(self, kind, span=6.0):
+        """Picture for the page, drawn at most every RENDER_DT[kind] however many viewers ask (per zoom: span m)."""
         if self.standby and kind != 'map':
             return STANDBY_JPG
         now = time.monotonic()
-        t, jpg = self._jpg.get(kind, (0.0, None))
+        t, jpg = self._jpg.get((kind, span), (0.0, None))
         if now - t >= RENDER_DT[kind] * (25 if self.standby else 1):  # map in standby: nothing moves, every 5 s
-            jpg = self.render(kind)
-            self._jpg[kind] = (now, jpg)
+            jpg = self.render(kind, span)
+            self._jpg[(kind, span)] = (now, jpg)
         return jpg
 
-    def render(self, kind):
+    def render(self, kind, span=6.0):
         """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
         if kind == 'dmap':  # driving map: robot centred, heading up, live LiDAR points, red = too narrow
             s = self.scan
             pts = s and explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X)
-            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else (), pts, self.gaps())
+            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else (), pts, self.gaps(), span=span)
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         if kind == 'map':
             img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else ())
@@ -759,6 +760,9 @@ class H(BaseHTTPRequestHandler):
             bot.wake()
         if u.path == '/api/wake':
             return self.reply(200, bot.status)
+        if u.path == '/robot.svg':  # robot sticker in the middle of the drive map
+            with open(os.path.join(DIR, 'robot.svg'), 'rb') as f:
+                return self.reply(200, f.read(), 'image/svg+xml')
         if u.path in ('/', '/drive'):  # /drive = same page, big drive layout
             with open(os.path.join(DIR, 'index.html'), 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
@@ -871,7 +875,10 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(404, 'unknown picture')
             if kind == 'view':
                 bot.view_seen = time.monotonic()
-            jpg = bot.jpeg(kind)
+            span = float(q.get('span', ['6'])[0]) if kind == 'dmap' else 6.0
+            if span not in DMAP_SPANS:
+                return self.reply(400, 'span: one of ' + ', '.join(map(str, DMAP_SPANS)))
+            jpg = bot.jpeg(kind, span)
             return self.reply(200, jpg, 'image/jpeg') if jpg else self.reply(503, 'no picture yet')
         if u.path == '/api/undock':
             ok = bot.act(bot.undock_c, Undock.Goal()); return self.reply(200 if ok else 503, 'undocking...' if ok else 'undock not available')

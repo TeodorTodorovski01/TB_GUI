@@ -286,7 +286,7 @@ class Map:
         M = np.float32([[s * sn * RES, -s * c * RES, h + s * sn * cx0 - s * c * cy0],
                         [-s * c * RES, -s * sn * RES, h - s * c * cx0 - s * sn * cy0]])
         big = cv2.warpAffine(img, M, (px, px), flags=cv2.INTER_NEAREST, borderValue=(35, 35, 35))
-        for r in (1, 2):  # 1 m / 2 m rings for scale
+        for r in (0.5, 1, 2):  # 0.5 / 1 / 2 m rings for scale
             cv2.circle(big, (int(h), int(h)), int(r * s), (70, 70, 70), 1)
         for p in trail:
             cv2.circle(big, to_px(p), 3, (0, 220, 255), -1)
@@ -301,10 +301,7 @@ class Map:
             cv2.line(big, a, b, (0, 0, 255), 3)
             cv2.putText(big, f'{math.dist(p, q) * 100:.0f} cm', ((a[0] + b[0]) // 2 + 4, (a[1] + b[1]) // 2 - 4),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 80, 255), 1)
-        r = int(0.17 * s)  # Create3 is 34 cm across
-        cv2.circle(big, (int(h), int(h)), r, (0, 0, 255), 2)
-        cv2.line(big, (int(h), int(h)), (int(h), int(h - r - 8)), (0, 0, 255), 3)
-        return big
+        return big  # no robot drawn: the page puts the robot sticker (robot.svg) and the IR sensors on top
 
 
 def scan_points(ranges, angle_min, inc, lidar_yaw, lidar_x, max_r=8.0):

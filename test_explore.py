@@ -160,7 +160,9 @@ m.static[m.cell(0.0, 1.0)] = True  # a fixed obstacle: white
 img = m.image_up((0.0, 0.0, math.pi / 2), gaps=[((-1.0, 0.2), (-1.0, -0.15))])  # gap behind: keeps the checked pixel clear
 assert tuple(img[250 - 87, 250]) == (235, 235, 235), img[250 - 87, 250]  # cell centre 1.05 m (1 m ring is at 83 px)
 assert tuple(img[250, 250 - 87]) != (235, 235, 235)  # not off to the side
-assert (img[..., 2] > 200).sum() > 50  # red gap line + robot
+assert (img[..., 2] > 200).sum() > 50  # red gap line
+img = m.image_up((0.0, 0.0, math.pi / 2), span=3.0)  # zoomed in: same wall, twice as far from the centre in pixels
+assert tuple(img[250 - 175, 250]) == (235, 235, 235), img[250 - 175, 250]
 print('ok')
 
 # person vs chair: a person walking by fades, a chair that stays becomes permanent and is remembered out of sight
