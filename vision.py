@@ -47,15 +47,51 @@ def mask(bgr, ranges):
     return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
 
 
-def detect(bgr, ranges, min_frac=0.002):
-    """-> (x offset -1 left .. +1 right, area fraction, (x, y, w, h) box) of the biggest blob, or None."""
+SHAPE_TOL = [0.08, 0.08, 0.08, 0.25]  # slack added around what the 4 shots showed; last one is relative
+
+
+def features(c):
+    """Size/rotation independent shape: [roundness of hull, fill of rotated rect, solidity, elongation]."""
+    a, hull = cv2.contourArea(c), cv2.convexHull(c)
+    ha, hp = cv2.contourArea(hull), cv2.arcLength(hull, True)
+    (_, _), (w, h), _ = cv2.minAreaRect(c)
+    return [4 * np.pi * ha / hp ** 2 if hp else 0, a / (w * h) if w * h else 0,
+            a / ha if ha else 0, max(w, h) / max(min(w, h), 1)]
+
+
+def learn_shape(frames, ranges):
+    """Shape limits from the object in the calibration box, or None if it was never fully in view."""
+    fs = []
+    for f in frames:
+        H, W = f.shape[:2]
+        for c in cv2.findContours(mask(f, ranges), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(c)
+            if cv2.pointPolygonTest(c, (W / 2, H / 2), False) >= 0 and x > 0 and y > 0 and x + w < W and y + h < H:
+                fs.append(features(c))
+    if not fs:
+        return None
+    lo, hi = np.min(fs, 0), np.max(fs, 0)
+    tol = np.array(SHAPE_TOL) * [1, 1, 1, hi[3]]
+    return {'lo': (lo - tol).tolist(), 'hi': (hi + tol).tolist()}
+
+
+def blobs(bgr, ranges, shape=None, min_frac=0.002):
+    """Every colour blob above min_frac, biggest first: (x offset -1..+1, area fraction, (x, y, w, h), shape_ok)."""
     m = mask(bgr, ranges)
-    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not cs:
-        return None
-    c = max(cs, key=cv2.contourArea)
-    area = cv2.contourArea(c) / m.size
-    if area < min_frac:
-        return None
-    x, y, w, h = cv2.boundingRect(c)
-    return (x + w / 2) / m.shape[1] * 2 - 1, area, (x, y, w, h)
+    H, W = m.shape
+    out = []
+    for c in cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        area = cv2.contourArea(c) / m.size
+        if area < min_frac:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        cut = x == 0 or y == 0 or x + w >= W or y + h >= H
+        # shortcut: blobs cut by the frame edge skip the shape check (outline is incomplete); add a stricter rule if edges give false hits
+        ok = shape is None or cut or all(l <= v <= u for l, v, u in zip(shape['lo'], features(c), shape['hi']))
+        out.append(((x + w / 2) / W * 2 - 1, area, (x, y, w, h), ok))
+    return sorted(out, key=lambda b: -b[1])
+
+
+def detect(bgr, ranges, shape=None, min_frac=0.002):
+    """-> (x offset -1 left .. +1 right, area fraction, (x, y, w, h)) of the biggest blob with the right shape, or None."""
+    return next((b[:3] for b in blobs(bgr, ranges, shape, min_frac) if b[3]), None)

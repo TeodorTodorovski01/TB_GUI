@@ -30,6 +30,25 @@ ranges = vision.hsv_range([vision.crop_box(on_wall((20, 30, 200), 125)) for _ in
 assert all(lo[1] >= vision.MIN_S for lo, _ in ranges), ranges
 assert vision.detect(wall(), ranges) is None, ranges
 assert vision.detect(on_wall((20, 30, 200), 60), ranges)[0] < -0.3
+# shape: learn a red ball (4 sizes), then same-colour square / bar must be rejected, ball accepted
+RED = (20, 30, 200)
+frames = [on_wall(RED, 125, r) for r in (35, 45, 55, 40)]
+ranges = vision.hsv_range([vision.crop_box(f) for f in frames])
+shape = vision.learn_shape(frames, ranges)
+assert shape, 'shape not learned'
+def with_rect(w, h, angle=0):
+    img = wall(); box = cv2.boxPoints(((180, 125), (w, h), angle)).astype(np.int32)
+    cv2.fillPoly(img, [box], RED); return img
+assert vision.detect(on_wall(RED, 70, 30), ranges, shape), 'ball rejected'
+assert vision.detect(with_rect(60, 60), ranges, shape) is None, 'square accepted'
+assert vision.detect(with_rect(60, 60, 30), ranges, shape) is None, 'rotated square accepted'
+assert vision.detect(with_rect(110, 25), ranges, shape) is None, 'bar accepted'
+assert vision.detect(with_rect(60, 60), ranges) is not None  # without shape: colour only, square passes
+# ball + square in view: the ball is the target even though the square is bigger
+img = with_rect(80, 80); cv2.circle(img, (50, 125), 25, RED, -1)
+assert vision.detect(img, ranges, shape)[0] < -0.4
+# object cut off by the frame edge in every shot -> no shape, colour still works
+assert vision.learn_shape([on_wall(RED, 125, 140)], ranges) is None
 # grey object -> no colour to learn
 assert vision.hsv_range([vision.crop_box(on_wall((128, 128, 128), 125, 40))]) is None
 print('ok')

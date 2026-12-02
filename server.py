@@ -44,7 +44,9 @@ class Bot(Node):
         self.lock = threading.Lock()  # STOP and the search step never interleave
         self.stop_until = self.seen = 0.0
         self.goals = []  # dock/undock goals, cancelled by STOP
-        self.ranges = json.load(open(CALIB)) if os.path.exists(CALIB) else None
+        c = json.load(open(CALIB)) if os.path.exists(CALIB) else None
+        c = {'ranges': c, 'shape': None} if isinstance(c, list) else c  # colors.json v1 was a bare range list
+        self.ranges, self.shape = (c['ranges'], c['shape']) if c else (None, None)
         self.status = 'calibrated - press Search' if self.ranges else 'not calibrated - press Calibrate'
         self.create_timer(0.1, self.search_step)
 
@@ -58,17 +60,18 @@ class Bot(Node):
             return 'no camera image'
         if len(self.samples) >= SHOTS:
             self.samples = []
-        self.samples.append(vision.crop_box(self.frame))
-        r = vision.hsv_range(self.samples)
+        self.samples.append(self.frame)  # full frames: colour from the box, shape from the whole object
+        r = vision.hsv_range([vision.crop_box(f) for f in self.samples])
         if r is None:
             self.samples.pop()
             return 'no clear colour in the green square - move the object closer so it fills it'
-        self.ranges = r  # live preview after every shot
+        self.ranges, self.shape = r, vision.learn_shape(self.samples, r)  # live preview after every shot
         if len(self.samples) < SHOTS:
             return f'shot {len(self.samples)}/{SHOTS} taken'
         with open(CALIB, 'w') as f:
-            json.dump(self.ranges, f)
-        return 'calibrated - press Search'
+            json.dump({'ranges': self.ranges, 'shape': self.shape}, f)
+        return 'calibrated (colour + shape) - press Search' if self.shape else \
+            'calibrated (colour only: object was never fully in view, shape skipped) - press Search'
 
     def lidar(self, bearing, half):
         """Closest LiDAR hit within +-half rad of bearing (base frame, + = left)."""
@@ -85,10 +88,12 @@ class Bot(Node):
         if kind == 'mask':
             img = vision.mask(f, r) if r else f[:, :, 0] * 0
         else:
-            img, hit = f.copy(), r and vision.detect(f, r)
-            if hit:
-                x, y, w, h = hit[2]
-                cv2.rectangle(img, (x, y), (x + w, y + h), (0, 0, 255), 2)
+            img, best = f.copy(), True
+            for _, _, (x, y, w, h), ok in (vision.blobs(f, r, self.shape) if r else []):
+                # red = target, orange = right colour+shape but smaller, grey = right colour, wrong shape
+                col, t = ((0, 0, 255), 2) if ok and best else ((0, 165, 255), 1) if ok else ((160, 160, 160), 1)
+                best = best and not ok
+                cv2.rectangle(img, (x, y), (x + w, y + h), col, t)
         return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
 
     def stop_search(self, msg):
@@ -115,7 +120,7 @@ class Bot(Node):
             return self.stop_search('connection lost - stopped')
         if self.frame is None or self.scan is None:
             return self.stop_search('no camera/LiDAR data')
-        hit = vision.detect(self.frame, self.ranges)
+        hit = vision.detect(self.frame, self.ranges, self.shape)
         if hit is None:
             self.status = 'searching...'
             return self.drive(0.0, 0.5 * self.turn)
