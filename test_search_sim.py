@@ -254,3 +254,13 @@ code, front, d = beam(*bot.pose)
 print(f'find dock: "{bot.status}" after {clock[0] - t0:.0f} s, {d:.2f} m from the dock, beam {code}, facing it {front}')
 assert 'dock found' in bot.status and code and front and d < 1.5 and not bot.seek
 print('find dock ok')
+# --- target distance (search stops TARGET_GAP from the bumper): LiDAR, or the blob's bottom edge on the floor
+tg = types.SimpleNamespace(frame=np.zeros((250, 250, 3), np.uint8), lidar=lambda b, h: math.inf)
+f = 125 / math.tan(server.HFOV / 2)
+d = 0.30 + server.BUMPER - server.CAM_X  # ball on the floor 30 cm in front of the bumper: bottom edge this row
+row = 125 + f * server.CAM_Z / d
+assert abs(server.Bot.target_gap(tg, 0.0, (100, row - 60, 60, 60)) - 0.30) < 0.01
+assert server.Bot.target_gap(tg, 0.0, (100, 40, 60, 60)) == math.inf  # above the horizon, LiDAR nothing: unknown
+tg.lidar = lambda b, h: 0.30 + server.BUMPER - server.LIDAR_X  # tall thing: LiDAR says 30 cm, camera row says far
+assert abs(server.Bot.target_gap(tg, 0.0, (100, 60, 60, 70)) - 0.30) < 0.01
+print('target gap ok')

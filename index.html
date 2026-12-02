@@ -382,10 +382,10 @@ const TUNES = {
     ['v_min', 'Brightness min', 0, 255, 1], ['v_max', 'Brightness max', 0, 255, 1],
     ['shape_tol', 'Shape tolerance (higher = looser)', 0.3, 3, 0.1],
     ['min_size', 'Ignore blobs smaller than (% of image)', 0.05, 5, 0.05],
-    ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]],
+    ['stop_size', 'Stop when target fills (% of image), if distance unknown', 1, 50, 1]],
   nn: [['min_conf', 'Net must be at least this sure (0-1)', 0.2, 0.95, 0.05],
     ['match', 'Colour match needed (0 = any colour)', 0, 1, 0.05],
-    ['stop_size', 'Stop when target fills (% of image)', 1, 50, 1]]};
+    ['stop_size', 'Stop when target fills (% of image), if distance unknown', 1, 50, 1]]};
 let TUNE = [], mode = null;
 const hue = h => `hsl(${h * 2},90%,50%)`;
 const fill = c => {

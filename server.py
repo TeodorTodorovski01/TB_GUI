@@ -56,7 +56,8 @@ RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
-STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
+TARGET_GAP = 0.30        # m from the bumper: the search drives up to the target and stops this far from it
+BUMPER = 0.171           # m, Create3 centre to bumper
 HALF_W = 0.17 + 0.05     # m, half the corridor the robot needs to drive through (Create3 radius + 5 cm)
 NEED = 0.35              # m free (from the bumper) for the local steering to call a direction open
 SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
@@ -69,7 +70,7 @@ IR_SLOW, IR_FULL, IR_WALL = 150, 900, 1500  # start slowing / slowest / mark the
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
           'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
           'min_size': (0.05, 5.0, float), 'stop_size': (1.0, 50.0, float)}
-# min_size / stop_size are % of the image; stop_size: target this big = reached (small balls sit below the LiDAR plane)
+# min_size / stop_size are % of the image; stop_size: target this big = reached, only when its distance can't be measured
 DEFAULTS = {'shape_on': 1, 'shape_tol': 1.0, 'min_size': 0.2, 'stop_size': 6.0}
 # neural-net mode: min_conf = how sure the net must be, match = how close the colour mix must be (0 = any colour)
 LIMITS_NN = {'min_conf': (0.2, 0.95, float), 'match': (0.0, 1.0, float), 'stop_size': (1.0, 50.0, float)}
@@ -942,15 +943,27 @@ class Bot(Node):
         if hit is None:
             return self.explore_step(now)
         self.mode = 'track'
-        err, area, _ = hit
+        err, area, box = hit
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
-        dist = self.lidar(-err * HFOV / 2, math.radians(3))
-        if area > self.tcfg['stop_size'] / 100 or dist < STOP_DIST:
+        gap = self.target_gap(err, box)
+        if gap <= TARGET_GAP or (gap == math.inf and area > self.tcfg['stop_size'] / 100):
             self.end_run('found it', True)
-            return self.stop_search('found it' + (f' ({dist:.2f} m)' if dist < math.inf else ''))
-        x = 0.15 * (1 - abs(err)) if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
-        self.status = 'driving to target' + (f' ({dist:.2f} m)' if dist < math.inf else '')
+            return self.stop_search('found it' + (f' ({gap * 100:.0f} cm away)' if gap < math.inf else ''))
+        # slow down over the last 40 cm so it stops close to TARGET_GAP (10 Hz loop, ~1 cm per step at the end)
+        slow = clamp((gap - TARGET_GAP) / 0.4, 0.25, 1.0) if gap < math.inf else 1.0
+        x = 0.15 * (1 - abs(err)) * slow if self.lidar(0.0, math.radians(20)) > SAFE_DIST else 0.0
+        self.status = 'driving to target' + (f' ({gap * 100:.0f} cm)' if gap < math.inf else '')
         self.drive(x, clamp(-1.2 * err, -0.8, 0.8))
+
+    def target_gap(self, err, box):
+        """m from the bumper to the target, inf if unknown. LiDAR toward it (tall things), or the camera: the blob's
+        bottom edge on the floor (level camera, CAM_Z up) - small balls sit below the LiDAR plane. Something not
+        on the floor reads further than it is, never closer, so the smaller of the two is safe."""
+        lidar = self.lidar(-err * HFOV / 2, math.radians(3)) + LIDAR_X  # LiDAR hit -> from the robot centre
+        h, w = self.frame.shape[:2] if self.frame is not None else (250, 250)
+        below = box[1] + box[3] - h / 2  # px under the horizon
+        cam = (w / 2) / math.tan(HFOV / 2) * CAM_Z / below + CAM_X if below > 2 else math.inf
+        return min(lidar, cam) - BUMPER
 
     def seek_step(self, now):
         """Find dock: explore until the omni IR receiver hears the dock's beam, turn until the front receiver hears it
