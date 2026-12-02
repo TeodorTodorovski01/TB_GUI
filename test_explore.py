@@ -39,7 +39,7 @@ assert m.pick_heading((0.0, 0.0, 0.0), lambda a: 0.3) is None
 assert abs(m.pick_heading((0.0, 0.0, 0.0), lambda a: 2.0 if abs(a - math.pi / 2) < 0.1 else 0.3) - math.pi / 2) < 1e-6
 
 m.mark_ahead((0.0, 0.0, 0.0))
-assert m.hits[100, 102] == 50
+assert m.bumps[100, 102] and not m.clear((0.0, 0.0), (0.5, 0.0))
 assert m.image((0.0, 0.0, 0.3)).shape == (240, 240, 3)
 assert abs(explore.angle_diff(0.1, 2 * math.pi - 0.1) - 0.2) < 1e-9
 # breadcrumbs: one per 0.3 m
@@ -80,4 +80,22 @@ for x in np.arange(0, 3, 0.1):
     m.update((x, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
 a = m.pick_heading((0.0, 0.0, 0.0), lambda a: 3.0 if abs(a) < 0.1 else 1.0)
 assert abs(a) > 0.1, a
+# person stands 1 m ahead for 5 s, then walks off: gone from the map within ~3 s; the wall behind stays
+def scan_ahead(d):
+    r = np.full(N, 2.5)  # round room, wall 2.5 m away all around
+    r[[int(round((b - LIDAR_YAW - AMIN) / INC)) % N for b in np.linspace(-0.05, 0.05, 5)]] = d
+    return r
+m = explore.Map()
+for _ in range(40):
+    m.update((0.0, 0.0, 0.0), scan_ahead(1.0), AMIN, INC, LIDAR_YAW)
+assert m.walls()[100, 110] and not m.clear((0.0, 0.0), (2.0, 0.0))
+for _ in range(24):
+    m.update((0.0, 0.0, 0.0), scan_ahead(2.5), AMIN, INC, LIDAR_YAW)
+assert not m.walls()[100, 110] and m.clear((0.0, 0.0), (1.8, 0.0)), 'person still on the map'
+assert m.walls()[100, 125] and m.walls()[125, 100] and m.walls()[100, 75], 'wall faded'
+# bump marks survive the LiDAR seeing through them (low / invisible obstacles, cliffs)
+m.mark_ahead((0.0, 0.0, 0.0))
+for _ in range(50):
+    m.update((0.0, 0.0, 0.0), scan_ahead(2.5), AMIN, INC, LIDAR_YAW)
+assert m.bumps[100, 102]
 print('ok')

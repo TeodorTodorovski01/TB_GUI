@@ -6,12 +6,16 @@ import numpy as np
 RES, SIZE = 0.1, 200  # 10 cm cells, 20 x 20 m around the first pose
 VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240 px
 LEG_MAX = 3.0         # m, longest exploring leg (LiDAR says how far is open, up to this)
+HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes 1: a wall stays, a person who
+                      # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
+FREE_INF = 3.0        # m, a beam with no return counts as open this far
 MIN_FREE = 0.75       # m, a direction needs this much room (drive stops 0.45 m from things, so legs are >= 0.3 m)
 
 
 class Map:
     def __init__(self):
-        self.hits = np.zeros((SIZE, SIZE), np.uint8)  # LiDAR returns (and bumps) per cell, capped
+        self.hits = np.zeros((SIZE, SIZE), np.uint8)  # LiDAR evidence per cell: + when hit, - when seen through
+        self.bumps = np.zeros((SIZE, SIZE), bool)  # bumper / cliff spots: the LiDAR can't see these, so they stay
         self.visited = np.zeros((SIZE, SIZE), bool)
         self.origin = None  # odom (x, y) at the map centre
 
@@ -30,25 +34,40 @@ class Map:
         r = np.asarray(ranges, float)
         a = angle_min + inc * np.arange(len(r)) + lidar_yaw + th
         ok = np.isfinite(r) & (r > 0.15) & (r < 8.0)
-        i = ((y + r[ok] * np.sin(a[ok]) - self.origin[1]) / RES + SIZE / 2).astype(int)
-        j = ((x + r[ok] * np.cos(a[ok]) - self.origin[0]) / RES + SIZE / 2).astype(int)
+        # seen through = free now: every cell a beam crosses before its hit (no return = open for FREE_INF m).
+        # Stops 1.5 cells short so a beam grazing a wall doesn't wipe the wall. People who walked off fade out.
+        reach = np.where(ok, r - 1.5 * RES, np.where(np.isposinf(r), FREE_INF, 0.0))
+        t = np.arange(RES, 8.0, RES / 2)
+        on = t[None, :] < reach[:, None]
+        self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
+        self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)
+
+    def _add(self, xs, ys, d):
+        """hits += d once per cell (clamped 0..CAP) for the odom points xs, ys."""
+        i = ((ys - self.origin[1]) / RES + SIZE / 2).astype(int)
+        j = ((xs - self.origin[0]) / RES + SIZE / 2).astype(int)
         inb = (i >= 0) & (i < SIZE) & (j >= 0) & (j < SIZE)
-        i, j = i[inb], j[inb]
-        self.hits[i, j] = np.minimum(self.hits[i, j].astype(int) + 1, 50)
+        m = np.zeros((SIZE, SIZE), bool)
+        m[i[inb], j[inb]] = True
+        self.hits[m] = np.clip(self.hits[m].astype(int) + d, 0, CAP)
+
+    def walls(self):
+        return (self.hits >= 2) | self.bumps
 
     def mark_ahead(self, pose, d=0.25):
         """Bump / cliff: mark the spot in front of the robot as blocked."""
         x, y, th = pose
         c = self.cell(x + d * math.cos(th), y + d * math.sin(th))
         if c:
-            self.hits[max(0, c[0] - 1):c[0] + 2, max(0, c[1] - 1):c[1] + 2] = 50
+            self.bumps[max(0, c[0] - 1):c[0] + 2, max(0, c[1] - 1):c[1] + 2] = True
 
     def clear(self, p, q, r=2):
         """True if the straight line p -> q (odom x, y) has no obstacle within r cells (robot width)."""
+        w = self.walls()
         n = int(math.hypot(q[0] - p[0], q[1] - p[1]) / (RES / 2)) + 1
         for t in np.linspace(0, 1, n):
             c = self.cell(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
-            if c and self.hits[max(0, c[0] - r):c[0] + r + 1, max(0, c[1] - r):c[1] + r + 1].max() >= 2:
+            if c and w[max(0, c[0] - r):c[0] + r + 1, max(0, c[1] - r):c[1] + r + 1].any():
                 return False
         return True
 
@@ -77,7 +96,7 @@ class Map:
         i, j = self.cell(x, y) or (SIZE // 2, SIZE // 2)
         img = np.full((SIZE, SIZE, 3), 35, np.uint8)
         img[self.visited] = (110, 70, 30)
-        img[self.hits >= 2] = (235, 235, 235)
+        img[self.walls()] = (235, 235, 235)
         i0, j0 = min(max(i - VIEW // 2, 0), SIZE - VIEW), min(max(j - VIEW // 2, 0), SIZE - VIEW)
         big = cv2.resize(img[i0:i0 + VIEW, j0:j0 + VIEW][::-1], (VIEW * SCALE, VIEW * SCALE),
                          interpolation=cv2.INTER_NEAREST)

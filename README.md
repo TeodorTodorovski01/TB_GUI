@@ -17,6 +17,9 @@ One 360° look-around per spot (none within 1 m of an earlier one in the same se
 the direction with the most not-yet-visited ground, and the robot drives as far as it is open (up to 3 m),
 holding its heading. The camera watches ahead the whole time.
 
+Map: LiDAR hits build up walls; every scan that sees *through* a cell wears it down, so a person who walked past
+fades out in ~2 s once the robot looks there again. Bumper / cliff spots (LiDAR can't see them) stay until *Clear map*.
+
 ## Return to dock (breadcrumbs)
 
 While off the dock the robot drops a crumb every 0.3 m (trail resets at each undock, cleared on dock). Coming back
