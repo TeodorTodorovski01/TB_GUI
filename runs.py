@@ -16,12 +16,26 @@ USB = os.environ.get('TB_USB', '/mnt/tbusb')  # setup_usb.sh mounts the stick he
 RAM = '/dev/shm/tb_runs'
 _lock = threading.Lock()  # one state writer at a time (saves run in a background thread)
 _done = {}    # run -> sequence number of the newest snapshot written: an older one that finishes later is skipped
+_root = (-1e9, None, None)  # (time, (USB, RAM) it was for, answer): the stick is test-written at most every ROOT_CHECK s
+_root_lock = threading.Lock()  # root() runs on the runs thread and the ROS thread (Search)
+ROOT_CHECK = 30.0
 _ended = set()  # runs ended this session: over at once, even before end.json is on a slow stick
 
 
 def root(ram=False):
-    """(runs folder, 'USB' | 'RAM'). ram=True: RAM folder."""
-    if not ram and os.path.ismount(USB):
+    """(runs folder, 'USB' | 'RAM'). ram=True: RAM folder. Cached ROOT_CHECK s: every probe is a write + fsync."""
+    global _root
+    if ram:
+        os.makedirs(RAM, exist_ok=True)
+        return RAM, 'RAM'
+    with _root_lock:
+        if _root[1] != (USB, RAM) or time.monotonic() - _root[0] > ROOT_CHECK:
+            _root = (time.monotonic(), (USB, RAM), _probe())
+        return _root[2]
+
+
+def _probe():
+    if os.path.ismount(USB):
         p = os.path.join(USB, 'runs')
         try:  # must really take a write: a read-only or full stick still lets makedirs(exist_ok) pass
             os.makedirs(p, exist_ok=True)
@@ -62,11 +76,18 @@ def meta(run):
 def _write(run, name, data):
     """Write + fsync + rename: a crash or pulled power mid-write leaves the old file, never half a file."""
     p = os.path.join(run, name)
-    with open(p + '.tmp', 'wb') as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(p + '.tmp', p)
+    try:
+        with open(p + '.tmp', 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(p + '.tmp', p)
+    except OSError:
+        try:
+            os.remove(p + '.tmp')  # full stick: no 0-byte leftovers
+        except OSError:
+            pass
+        raise
 
 
 def save(run, state, arrays, seq=0):

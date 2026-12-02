@@ -176,7 +176,7 @@ print('battery eta ok')
 calls = []
 cl = lambda name: types.SimpleNamespace(service_is_ready=lambda: True, srv_name=name, call_async=lambda r: calls.append(name))
 server.cpu_governor = lambda g: calls.append(g)
-pb = types.SimpleNamespace(check_runs=lambda: None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
+pb = types.SimpleNamespace(check_runs=lambda: None, run=None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
                            frame='f', scan='s', status='', lidar_c={False: cl('stop'), True: cl('start')},
                            create_subscription=lambda *a: 'sub', destroy_subscription=lambda s: calls.append('unsub'),
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None), on_image=None)

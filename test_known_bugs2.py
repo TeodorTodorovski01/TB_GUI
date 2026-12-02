@@ -1,4 +1,4 @@
-"""Bugs found by the 2nd tester pass (exp/tester2, 2026-12-02, on 17b63cf). Each check asserts the CORRECT behaviour,
+"""Bugs found by the 2nd tester pass (exp/tester2, 2026-12-02, on 17b63cf), now regression checks (all pass),
 so this file fails until they are fixed; it is not in .ci/test.sh's default list. Run: .ci/test.sh test_known_bugs2.py"""
 import json, math, os, socket, tempfile, threading, time, types, http.client
 from http.server import ThreadingHTTPServer

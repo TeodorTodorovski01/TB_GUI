@@ -130,11 +130,12 @@ class Bot(Node):
         self.run, self.run_kind, self.run_t, self.dock_pose = None, None, 0.0, None
         self.run_info, self.disk_kind, self.auto_t, self.auto_off, self.pending_start = {}, None, None, None, None
         self.save_seq, self.search_t, self.pose_t, self.dock_wait = 0, 0.0, 0.0, False
+        self.run_docked = False  # docked since the run's last search: its map may be in an old odom frame -> resume()
         threading.Thread(target=self.runs_loop, name='runs', daemon=True).start()
         # run_info: newest run for the page; disk_kind: its saved state; auto_t: when the automatic carry-on undocks;
         # auto_off: run whose carry-on STOP cancelled (Search still carries it on); pending_start: undocked for it, at
 
-    def call(self, fn, timeout=3.0):
+    def call(self, fn, timeout=3.0, keep=False):
         """Run fn() on the ROS thread and return its result (exceptions re-raised here). TimeoutError if the ROS
         thread doesn't get to it in time."""
         if threading.get_ident() == self.ros_tid:
@@ -143,7 +144,7 @@ class Bot(Node):
         self.jobs.put(job)
         self.gc.trigger()  # wakes the executor now: no polling timer
         if not job[1].wait(timeout):
-            job[4] = True  # not started yet: never run it (the user already got 'busy'); running: it finishes
+            job[4] = not keep  # not started yet: never run it (the user already got 'busy'); keep = STOP: always runs
             raise TimeoutError('ROS thread busy')
         if job[3]:
             raise job[3]
@@ -222,7 +223,7 @@ class Bot(Node):
         if runs.is_open(last):
             if new or runs.meta(last).get('target') != self.target_id():
                 pass
-            elif last == self.run:  # stopped by itself this session: the live map is newer than the saved one
+            elif last == self.run and not self.run_docked:  # stopped by itself, never docked since: live map is newest
                 msg = f'carrying on with {os.path.basename(last)} ({len(self.spots)} look-around spots done)'
             else:
                 msg = self.resume(last)
@@ -246,7 +247,7 @@ class Bot(Node):
         else:
             self.mode = 'plan'  # the spots it already looked around at are in the map
         self.searching, self.status, self.run_kind = True, msg, 'searching'
-        self.search_t, self.auto_off = time.monotonic(), None
+        self.search_t, self.auto_off, self.run_docked = time.monotonic(), None, False
         runs.log(self.run, msg)
         self.save_run()
 
@@ -301,6 +302,8 @@ class Bot(Node):
         if end:  # over at once (runs.end writes end.json in the background)
             runs.end(run, *end)
             self.run = None
+            if self.run_info.get('name') == os.path.basename(run):
+                self.run_info = {**self.run_info, 'open': False, 'same': False}
 
     def end_run(self, reason, found=False):
         """Run over (found / STOP / searched everywhere): end.json, so it isn't carried on."""
@@ -424,6 +427,9 @@ class Bot(Node):
             else:  # pose from before standby (odom wasn't subscribed): take the first fresh one
                 self.dock_wait = True
         elif m.is_docked and self.docked is False:  # just docked: trail done, go to sleep now
+            if self.run:  # its final state, before the odom frame may move while charging
+                self.run_docked = True
+                self.save_run()
             self.trail, self.route = explore.Trail(), []
             self.active_t = 0.0
         self.docked = m.is_docked
@@ -704,9 +710,10 @@ class Bot(Node):
             self.run_kind = 'stopped'
             self.save_run()
 
-    def estop(self):
-        """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s."""
-        active = self.searching or self.returning
+    def estop(self, active=None):
+        """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s.
+        active: was it searching / returning (the web thread already cleared the flags, see do_GET)."""
+        active = (self.searching or self.returning) if active is None else active
         self.searching, self.returning, self.status = False, False, 'STOPPED'
         self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
         self.drive(0.0, 0.0)
@@ -1030,13 +1037,25 @@ class H(BaseHTTPRequestHandler):
             if u.path in READ_ONLY:
                 return self.route(u, q)
             if u.path == '/api/capture':  # slow (neural net; model loads on first use): here, not on the ROS thread
-                bot.call(bot.wake)
+                try:
+                    bot.call(bot.wake)
+                except TimeoutError as e:
+                    return self.reply(503, f'robot busy, try again ({e})')
                 bot.status = bot.capture()
                 return self.reply(200, bot.status)
         except (ValueError, KeyError, IndexError) as e:
             return self.reply(400, f'bad request: {e}')
-        if u.path == '/api/stop':
-            bot.pub.publish(TwistStamped())  # zero speed at once, even if the ROS thread is busy (publish is thread-safe)
+        if u.path == '/api/stop':  # at once, even if the ROS thread is busy: zero speed (publish is thread-safe) and
+            # no more search driving; the rest (run end, goals) follows on the ROS thread and is never dropped
+            active = bot.searching or bot.returning
+            bot.searching = bot.returning = False
+            bot.stop_until = time.monotonic() + 0.5
+            bot.pub.publish(TwistStamped())
+            try:
+                bot.call(lambda: bot.estop(active), keep=True)
+                return self.reply(200, 'STOPPED')
+            except TimeoutError:
+                return self.reply(200, 'STOPPED (robot busy: the rest follows)')
         self.held = []
         try:
             bot.call(lambda: self.route(u, q))
@@ -1075,14 +1094,14 @@ class H(BaseHTTPRequestHandler):
             with open(os.path.join(DIR, 'index.html'), 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
         if u.path == '/api/drive':
-            x = clamp(float(q.get('x', ['0'])[0]), -0.1, 0.3)
-            z = clamp(float(q.get('z', ['0'])[0]), -1.0, 1.0)
+            x, z = float(q.get('x', ['0'])[0]), float(q.get('z', ['0'])[0])
+            if not (math.isfinite(x) and math.isfinite(z)):  # clamp(nan) would be full speed
+                raise ValueError('x and z must be numbers')
+            x, z = clamp(x, -0.1, 0.3), clamp(z, -1.0, 1.0)
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
             bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
             return self.reply(200, 'ok')
-        if u.path == '/api/stop':
-            bot.estop(); return self.reply(200, 'STOPPED')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
             watts, eta = bot.battery_eta()
