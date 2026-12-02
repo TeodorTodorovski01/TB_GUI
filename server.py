@@ -27,6 +27,8 @@ SHOTS = 4
 HFOV = 2 * math.atan(math.tan(math.radians(69) / 2) * 9 / 16)  # ~42 deg; shortcut: from the spec, camera_info is empty
 CAM_X, CAM_Z = -0.06, 0.244  # camera from base_link (tf base_link -> oakd_rgb_camera_optical_frame), looks straight ahead
 LIDAR_X, LIDAR_Z = -0.04, 0.193
+REVERSE_MAX = 0.10       # m of reversing without driving forward, except manual driving on the drive page. The Create3's
+                         # own limit is off (safety_override backup_only, set on the base) because the Pi can't toggle it
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
@@ -51,6 +53,7 @@ class Bot(Node):
         self.undock_c = ActionClient(self, Undock, '/undock')
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.last, self.moving = 0.0, False
+        self.rev_from, self.drive_seen = None, 0.0  # where reversing started; last poll from an open drive page
         self.create_timer(0.1, self.watchdog)
         self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
@@ -452,7 +455,16 @@ class Bot(Node):
         self.status = 'searching: exploring'
         self.drive(0.15, clamp(1.5 * explore.angle_diff(self.goal_yaw, yaw), -0.3, 0.3))  # hold the heading
 
-    def drive(self, x, z):
+    def drive(self, x, z, free_reverse=False):
+        """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has
+        driven forward since, or free_reverse (manual driving with the drive page open)."""
+        if x > 0:
+            self.rev_from = None
+        elif x < 0 and self.pose:
+            self.rev_from = self.rev_from or self.pose[:2]
+            if not free_reverse and math.dist(self.pose[:2], self.rev_from) >= REVERSE_MAX:
+                x = 0.0
+                self.status = f'reverse limit ({REVERSE_MAX * 100:.0f} cm) - drive forward, or use Drive mode to back up further'
         m = TwistStamped()
         m.header.stamp = self.get_clock().now().to_msg()
         m.twist.linear.x, m.twist.angular.z = x, z
@@ -491,7 +503,7 @@ class H(BaseHTTPRequestHandler):
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
             with bot.lock:
-                bot.searching = False; bot.drive(x, z)
+                bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
             return self.reply(200, 'ok')
         if u.path == '/api/stop':
             bot.estop(); return self.reply(200, 'STOPPED')
@@ -505,7 +517,8 @@ class H(BaseHTTPRequestHandler):
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'returning': bot.returning,
                                                'crumbs': len(bot.trail.pts)}), 'application/json')
-        if u.path == '/api/sensors':  # drive page, ~5/s
+        if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
+            bot.drive_seen = time.monotonic()
             t, hz = bot.hz
             return self.reply(200, json.dumps({'ir': bot.ir, 'hazards': hz if time.monotonic() - t < 0.6 else [],
                                                'gaps': len(bot.gaps())}), 'application/json')

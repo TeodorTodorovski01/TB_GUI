@@ -22,8 +22,12 @@ centre facing up (live LiDAR points, walls, breadcrumbs, 1 m / 2 m rings). Openi
 objects that are narrower than the robot + 5 cm (39 cm) and at least 20 cm wide get a red line with the width, on
 the map and projected onto the video (pinhole camera from the spec FOV and the URDF camera pose).
 
-Reverse limit: set on the Create3 itself (`safety_override` in its web page at 192.168.186.2, *ROS 2 Parameters
-File*), not from the Pi: the republisher can't forward parameter services (adding them crash-loops it).
+Reverse limit: the Create3's own limit is off (`safety_override: "backup_only"` in its web page at 192.168.186.2,
+*ROS 2 Parameters File*; the node key must include the namespace: `/_do_not_use/motion_control:`). The Pi can't toggle
+it (the republisher can't forward parameter services; adding them crash-loops it), so `server.py` limits reversing to
+10 cm without driving forward everywhere except manual driving with the drive page open. Original Create3 file:
+`~/create3_params.before-drive.yaml` on the robot. After a Create3 app restart, odom can take several minutes to
+come back (the base boots slowly).
 
 ## Light adaptation
 

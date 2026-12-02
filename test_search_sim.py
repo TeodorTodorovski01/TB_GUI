@@ -69,3 +69,15 @@ ys, xs = np.nonzero((img[..., 2] > 200) & (img[..., 1] < 50))
 assert len(xs) and 150 < xs.mean() < 350 and 250 < ys.mean() < 400, (xs.mean(), ys.mean())  # centre, a bit below the horizon
 print(f'HFOV {math.degrees(server.HFOV):.1f} deg')
 print('ok')
+# reverse limit: 10 cm without driving forward, unless free_reverse (drive page); forward resets it
+sent = []
+rb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), rev_from=None, status='', pub=types.SimpleNamespace(publish=sent.append),
+                           get_clock=lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: server.TwistStamped().header.stamp)))
+drive = lambda x, free=False: (server.Bot.drive(rb, x, 0.0, free), sent[-1].twist.linear.x)[1]
+assert drive(-0.1) == -0.1
+rb.pose = (-0.05, 0.0, 0.0); assert drive(-0.1) == -0.1
+rb.pose = (-0.11, 0.0, 0.0); assert drive(-0.1) == 0.0 and 'reverse limit' in rb.status
+assert drive(-0.1, free=True) == -0.1  # drive page
+assert drive(0.1) == 0.1 and rb.rev_from is None  # forward resets
+assert drive(-0.1) == -0.1
+print('reverse limit ok')
