@@ -98,7 +98,8 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 <section id="dview">
   <div class="dside" id="irl"></div>
   <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot"><img id="dmap" alt="LiDAR map, robot in the centre facing up">
-    <p class="dnote">Map: robot in the centre facing up, rings 1 m / 2 m, orange = LiDAR now, white = walls, yellow = breadcrumbs,
+    <p class="dnote">Map: robot in the centre facing up, rings 1 m / 2 m, orange = LiDAR now, white = walls, grey = floor,
+      green = checked by the camera (search), green line = path, yellow = breadcrumbs,
       <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p>
     <p class="dnote" style="color:#fa0">Reverse is unlimited on this page: the robot has <b>no cliff sensors at the back</b> - look behind it.
       Elsewhere (main page, search) reversing stops after 10 cm until it drives forward.</p></div>
@@ -107,7 +108,7 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
   <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
-  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m: blue visited, yellow trail, green way home</span></div>
+  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m: green = camera checked, grey = floor, blue = driven, yellow = trail, green line = path</span></div>
 </div>
 
 <button id="stop">STOP</button>
@@ -362,7 +363,7 @@ const poll = () => fetch('/api/info').then(r => r.json()).then(i => {
   $('find').textContent = i.searching ? 'Searching... (STOP to cancel)' : '2. Search';
   $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :
     (mode === 'nn' && i.learned ? `Looking for: ${i.learned}. ` : '') +
-    (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then explores open, unvisited areas. Bumps / cliffs make it back off.');
+    (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then goes where the camera hasn\'t looked yet, until everything it can reach is checked (then it returns to the dock). Bumps / cliffs make it back off.');
 }).catch(() => set($('link'), 'offline', 'bad'));
 poll(); setInterval(poll, 1000);
 </script></body></html>

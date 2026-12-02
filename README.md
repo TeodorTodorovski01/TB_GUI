@@ -52,14 +52,21 @@ until recalibrated.
 Name a calibration and *Save* it: it goes into the Colour or Neural-net table (`targets.json` on the robot);
 *Load* makes it active again, no recalibration. The active target (either mode) is kept in `colors.json`.
 
-## Search
+## Search (coverage)
 
-One 360° look-around per spot (none within 1 m of an earlier one in the same search). Then the LiDAR picks
-the direction with the most not-yet-visited ground, and the robot drives as far as it is open (up to 3 m),
-holding its heading. The camera watches ahead the whole time.
+1. Every frame marks the floor the camera covers (42 deg, out to 1.5 m, stopping at walls) as *checked* (green on
+   the map); the LiDAR marks floor that exists (grey).
+2. At a spot: one 360 deg look-around.
+3. Plan: a grid search from the robot (keeping 20 cm from walls, never through unknown cells) gives the driving
+   distance to every reachable spot. ~25 spread-out candidates with the most unchecked floor around them are
+   scored by what a look-around there would really see (same wall-stopped rays as step 1), minus 1 m2 per metre of
+   driving. Best one wins; the path is cut down to its corners (green line on the map).
+4. Drive there (turn in place, then drive with heading correction). Blocked by the LiDAR or stuck: re-plan
+   (the obstacle is on the map now); blocked twice at the same spot: it's marked like a bump.
+5. Nothing reachable left with more than 0.3 m2 unchecked: "searched everywhere - not found", return to the dock.
 
-Map: LiDAR hits build up walls; every scan that sees *through* a cell wears it down, so a person who walked past
-fades out in ~2 s once the robot looks there again. Bumper / cliff spots (LiDAR can't see them) stay until *Clear map*.
+Sim (4 x 4 m room): done in ~2 min, 5 look-arounds, 92 % of the floor checked, then docks. One plan on a 100 m2
+room: ~70 ms on the Pi.
 
 ## Return to dock (breadcrumbs)
 
@@ -68,6 +75,12 @@ near an older crumb cuts the loop (at crumb 30, back next to 12: trail becomes 0
 between them. *Return to dock*, or
 battery < 15% during a search, drives back: from each point it jumps to the crumb closest to the dock that has a
 clear straight line on the map, stops ~0.6 m from the dock facing it, then runs the Create3 Dock action.
+
+## Crashes
+
+`start.sh` restarts `server.py` if it dies (~9 s). It runs with `-X faulthandler`, so a crash inside C code
+(OpenCV / ROS; one `malloc(): invalid next size` abort seen) prints every thread's Python stack to
+`journalctl -u tb4web`.
 
 ## Tests (run on the robot, they need OpenCV / ROS)
 

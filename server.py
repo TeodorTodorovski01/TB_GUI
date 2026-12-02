@@ -36,7 +36,6 @@ STOP_DIST = 0.35         # m, LiDAR: target reached (tall objects)
 BODY = 0.21              # m, LiDAR centre to the robot's front edge (LiDAR 4 cm behind centre + 17 cm Create3 radius)
 RETURN_CLEAR = BODY + 0.10  # way home counts as blocked when something is 10 cm from the bumper
 CONE = math.radians(25)  # LiDAR half-width for "is it open ahead": same when picking and driving, so picks never stall
-SPOT_GAP = 1.0           # m, no new 360 look-around within this of an earlier one in the same search
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
           'v_min': (0, 255, int), 'v_max': (0, 255, int), 'shape_on': (0, 1, int), 'shape_tol': (0.3, 3.0, float),
@@ -59,6 +58,7 @@ class Bot(Node):
         self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
+        self.path, self.last_block = [], None  # search: planned waypoints, where it last got blocked
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
@@ -307,10 +307,10 @@ class Bot(Node):
         if kind == 'dmap':  # driving map: robot centred, heading up, live LiDAR points, red = too narrow
             s = self.scan
             pts = s and explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X)
-            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else (), pts, self.gaps())
+            img = self.pose and self.map.image_up(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else (), pts, self.gaps())
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         if kind == 'map':
-            img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else ())
+            img = self.pose and self.map.image(self.pose, self.trail.pts, self.route if self.returning else self.path if self.searching else ())
             return img is not None and cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() or None
         f, r, use_nn = self.frame, self.ranges, self.det_mode == 'nn'
         if f is None:
@@ -396,9 +396,7 @@ class Bot(Node):
         self.drive(min(0.2, 0.5 * d + 0.05), clamp(1.5 * e, -0.6, 0.6))
 
     def _search_step(self):
-        """Target in view: drive to it. Otherwise explore: spin 360 (camera looks around), pick the direction with
-        the most unvisited ground, drive as far as it is open (<= 3 m), spin again only at new spots.
-        Bumps/cliffs: back off, pick again."""
+        """Target in view: drive to it. Otherwise coverage search (explore_step). Bumps/cliffs: back off, re-plan."""
         now = time.monotonic()
         if now - self.seen > 2.0:  # page polls /api/info every 1 s; silence = no one can press STOP
             return self.stop_search('connection lost - stopped')
@@ -409,7 +407,8 @@ class Bot(Node):
         if self.mode == 'backoff':  # Create3 allows up to 10 cm of reverse; 1 s at 5 cm/s stays inside that
             if now < self.until:
                 return self.drive(-0.05, 0.0)
-            self.mode = 'pick'
+            self.mode = 'plan'
+        self.map.see(self.pose, HFOV)  # this frame's view counts as checked
         hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
         if hit is None:
             return self.explore_step(now)
@@ -424,36 +423,49 @@ class Bot(Node):
         self.drive(x, clamp(-1.2 * err, -0.8, 0.8))
 
     def explore_step(self, now):
+        """Coverage search: spin 360 at a spot (the camera checks all around), then plan a path to the reachable
+        spot with the most floor the camera hasn't checked and drive it. Nothing left: return to the dock."""
         x, y, yaw = self.pose
         if self.mode == 'track':  # just lost the target: look around, turning toward where it was last seen
             self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
-        if self.mode == 'spin':  # one 360 per spot: the camera sees all around, then the LiDAR picks the way
+        if self.mode == 'spin':
             self.spun += abs(explore.angle_diff(yaw, self.last_yaw))
             self.last_yaw = yaw
             if self.spun < 2 * math.pi:
                 self.status = 'searching: looking around'
                 return self.drive(0.0, 0.5 * self.turn)
             self.spots.append((x, y))
-            self.mode = 'pick'
-        if self.mode == 'pick':
-            a = self.map.pick_heading(self.pose, lambda b: self.lidar(b, CONE))
-            if a is None:
-                return self.stop_search('boxed in - stopped')
-            # drive as far as it is open in that direction (up to LEG_MAX), the camera watches ahead on the way
-            self.goal_yaw, self.leg_len, self.mode = yaw + a, min(self.lidar(a, CONE), explore.LEG_MAX), 'turn'
-        if self.mode == 'turn':
-            e = explore.angle_diff(self.goal_yaw, yaw)
-            if abs(e) > 0.1:
-                self.status = 'searching: turning to open space'
-                return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
-            self.mode, self.leg, self.until = 'drive', (x, y), now + self.leg_len / 0.15 + 5.0
-        # drive: until the leg is done, something is close in front (LiDAR) or it takes too long
-        if math.hypot(x - self.leg[0], y - self.leg[1]) > self.leg_len or now > self.until or self.lidar(0.0, CONE) < 0.45:
-            near = any(math.hypot(x - sx, y - sy) < SPOT_GAP for sx, sy in self.spots)
-            self.mode, self.spun, self.last_yaw = ('pick' if near else 'spin'), 0.0, yaw
+            self.mode = 'plan'
+        if self.mode == 'plan':
+            self.drive(0.0, 0.0)
+            path, gain = self.map.plan(self.pose)
+            if path is None:
+                msg = 'searched everywhere it can reach - not found'
+                return self.start_return(msg + ', returning to dock') or self.stop_search(msg)
+            self.path, self.mode, self.wp_until = path, 'go', now + 25.0
+            self.status = f'searching: going to look at {gain:.1f} m\u00b2 not checked yet'
+        # go: follow the waypoints (straight legs between corners of the planned path)
+        if not self.path:  # arrived: look around (the spot was picked for what it can see, so always look)
+            self.mode, self.spun, self.last_yaw = 'spin', 0.0, yaw
             return self.drive(0.0, 0.0)
-        self.status = 'searching: exploring'
-        self.drive(0.15, clamp(1.5 * explore.angle_diff(self.goal_yaw, yaw), -0.3, 0.3))  # hold the heading
+        tx, ty = self.path[0]
+        if math.hypot(tx - x, ty - y) < 0.2:
+            self.path.pop(0)
+            self.wp_until = now + 25.0
+            return
+        if now > self.wp_until or self.lidar(0.0, CONE) < 0.45:
+            # blocked or stuck: the LiDAR map has the obstacle now, so a new plan goes around it. Blocked twice at the
+            # same spot (e.g. something low the LiDAR misses) -> mark it like a bump so the planner avoids it
+            if self.last_block and math.dist(self.last_block, (x, y)) < 0.2:
+                self.map.mark_ahead(self.pose)
+            self.last_block, self.mode = (x, y), 'plan'
+            return self.drive(0.0, 0.0)
+        e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
+        if abs(e) > 0.35:
+            self.status = 'searching: turning'
+            return self.drive(0.0, math.copysign(clamp(1.5 * abs(e), 0.2, 0.6), e))
+        self.status = f'searching: driving ({len(self.path)} waypoints left)'
+        self.drive(0.15, clamp(1.5 * e, -0.5, 0.5))
 
     def drive(self, x, z, free_reverse=False):
         """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has
@@ -585,6 +597,8 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'undock first')
             with bot.lock:
                 bot.mode, bot.spun, bot.last_yaw, bot.spots = 'spin', 0.0, bot.pose[2] if bot.pose else 0.0, []
+                bot.path, bot.last_block = [], None
+                bot.map.seen[:] = False  # new search: nothing checked yet
                 bot.searching, bot.status = True, 'searching...'
             return self.reply(200, bot.status)
         if u.path == '/api/home':

@@ -1,22 +1,26 @@
-"""Simple LiDAR + odometry grid map and 'go where it's open and not visited yet' exploration."""
+"""LiDAR + odometry grid map and coverage search: go look where the camera hasn't looked yet."""
 import math
+from collections import deque
 import cv2
 import numpy as np
 
 RES, SIZE = 0.1, 200  # 10 cm cells, 20 x 20 m around the first pose
 VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240 px
-LEG_MAX = 3.0         # m, longest exploring leg (LiDAR says how far is open, up to this)
 HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes 1: a wall stays, a person who
                       # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
 FREE_INF = 3.0        # m, a beam with no return counts as open this far
-MIN_FREE = 0.75       # m, a direction needs this much room (drive stops 0.45 m from things, so legs are >= 0.3 m)
+SEE_RANGE = 1.5       # m the camera counts as checked: a 7 cm ball is still ~0.2 % of the picture (min size) at 1.8 m
+INFLATE = 2           # cells: the robot centre keeps 20 cm from walls (Create3 radius 17 cm)
+DONE_GAIN = 0.3       # m2: when no reachable spot shows more unchecked floor than this, the search is over
 
 
 class Map:
     def __init__(self):
         self.hits = np.zeros((SIZE, SIZE), np.uint8)  # LiDAR evidence per cell: + when hit, - when seen through
         self.bumps = np.zeros((SIZE, SIZE), bool)  # bumper / cliff spots: the LiDAR can't see these, so they stay
-        self.visited = np.zeros((SIZE, SIZE), bool)
+        self.visited = np.zeros((SIZE, SIZE), bool)  # under the robot
+        self.free = np.zeros((SIZE, SIZE), bool)  # LiDAR has seen through it: floor that exists
+        self.seen = np.zeros((SIZE, SIZE), bool)  # the camera has looked at it (this search)
         self.origin = None  # odom (x, y) at the map centre
 
     def cell(self, x, y):
@@ -39,7 +43,7 @@ class Map:
         reach = np.where(ok, r - 1.5 * RES, np.where(np.isposinf(r), FREE_INF, 0.0))
         t = np.arange(RES, 8.0, RES / 2)
         on = t[None, :] < reach[:, None]
-        self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
+        self.free |= self._add(x + (np.cos(a)[:, None] * t)[on], y + (np.sin(a)[:, None] * t)[on], -1)
         self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)
 
     def _add(self, xs, ys, d):
@@ -50,6 +54,7 @@ class Map:
         m = np.zeros((SIZE, SIZE), bool)
         m[i[inb], j[inb]] = True
         self.hits[m] = np.clip(self.hits[m].astype(int) + d, 0, CAP)
+        return m
 
     def walls(self):
         return (self.hits >= 2) | self.bumps
@@ -61,9 +66,10 @@ class Map:
         if c:
             self.bumps[max(0, c[0] - 1):c[0] + 2, max(0, c[1] - 1):c[1] + 2] = True
 
-    def clear(self, p, q, r=2):
-        """True if the straight line p -> q (odom x, y) has no obstacle within r cells (robot width)."""
-        w = self.walls()
+    def clear(self, p, q, r=2, w=None):
+        """True if the straight line p -> q (odom x, y) has no obstacle within r cells (robot width).
+        w: walls() if the caller already has it (it costs a full-grid pass)."""
+        w = self.walls() if w is None else w
         n = int(math.hypot(q[0] - p[0], q[1] - p[1]) / (RES / 2)) + 1
         for t in np.linspace(0, 1, n):
             c = self.cell(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
@@ -71,32 +77,104 @@ class Map:
                 return False
         return True
 
-    def pick_heading(self, pose, open_dist):
-        """Direction to explore (rad, robot frame, + = left): the most metres of not-yet-visited ground.
-        open_dist(angle) -> free distance in that direction. None if every direction is blocked."""
-        x, y, th = pose
-        best = None
-        for k in range(12):
-            a = -math.pi + k * math.pi / 6
-            free = min(open_dist(a), LEG_MAX)
-            if free < MIN_FREE:
-                continue
-            cells = [self.cell(x + d * math.cos(th + a), y + d * math.sin(th + a)) for d in np.arange(0.4, free, RES)]
-            seen = np.mean([self.visited[c] for c in cells if c] or [1.0])
-            # unvisited metres first, a little for open room, a little to keep going forward
-            score = free * (1 - seen) + 0.2 * free + (0.2 if abs(a) < 0.6 else 0.0)
-            if best is None or score > best[0]:
-                best = (score, a)
-        return best and best[1]
+    def _view(self, x, y, angles, rng, walls):
+        """Cells visible from (x, y) along the given ray angles out to rng, each ray stopping at the first wall."""
+        t = np.arange(0, rng, RES / 2)
+        i = ((y + np.sin(angles)[:, None] * t - self.origin[1]) / RES + SIZE / 2).astype(int)
+        j = ((x + np.cos(angles)[:, None] * t - self.origin[0]) / RES + SIZE / 2).astype(int)
+        inb = (i >= 0) & (i < SIZE) & (j >= 0) & (j < SIZE)
+        i, j = np.where(inb, i, 0), np.where(inb, j, 0)
+        ok = np.cumsum(walls[i, j] | ~inb, axis=1) == 0
+        return i[ok], j[ok]
 
-    def image(self, pose, trail=(), route=()):
-        """BGR picture of the 8 x 8 m around the robot: dark = unknown, blue = visited, white = obstacle,
-        yellow = breadcrumbs, green = way home while returning."""
-        x, y, th = pose
-        i, j = self.cell(x, y) or (SIZE // 2, SIZE // 2)
+    def see(self, pose, hfov, rng=SEE_RANGE, rays=21):
+        """Mark the floor the camera covers from pose as checked: its field of view out to rng, stopping at walls."""
+        if self.origin is not None:
+            x, y, th = pose
+            self.seen[self._view(x, y, th + np.linspace(-hfov / 2, hfov / 2, rays), rng, self.walls())] = True
+
+    def xy(self, c):
+        """Cell (row, col) -> odom (x, y) of its centre."""
+        return self.origin[0] + (c[1] - SIZE / 2 + 0.5) * RES, self.origin[1] + (c[0] - SIZE / 2 + 0.5) * RES
+
+    def plan(self, pose, cost=1.0, min_d=0.5, n_cand=25):
+        """Next place to look from: the reachable spot where a 360 look-around would check the most new floor,
+        minus `cost` per metre of driving there. Returns (waypoints [(x, y)], gain m2); waypoints None = nothing left
+        worth looking at (or nothing reachable). Paths stay INFLATE cells from walls; unknown cells are not driven.
+        A quick square count of unchecked floor picks n_cand spread-out candidates; each is then scored with the same
+        wall-stopped rays the camera uses (see()), so it never picks a spot that would only 'see' through a wall.
+        shortcut: the best spot may be outside the n_cand candidates late in a search; raise n_cand if it stops early."""
+        start = self.cell(pose[0], pose[1])
+        if start is None:
+            return None, 0.0
+        walls = self.walls()
+        blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
+        si, sj = start
+        near = (slice(max(0, si - 3), si + 4), slice(max(0, sj - 3), sj + 4))
+        blocked[near] = walls[near]  # the robot may sit closer to a wall than INFLATE (on the dock): let it out
+        ok = (self.free | self.visited) & ~blocked
+        ok[start] = True
+        ok[0, :] = ok[-1, :] = ok[:, 0] = ok[:, -1] = False  # grid edge: flat neighbours below can't wrap rows
+        # breadth-first search from the robot: driving distance (cells) to every reachable cell.
+        # Plain lists on flat indices: ~10x faster than numpy element access (this runs while holding the lock)
+        okf, distf, par = ok.ravel().tolist(), [-1] * (SIZE * SIZE), [-1] * (SIZE * SIZE)
+        s0 = si * SIZE + sj
+        distf[s0], q = 0, deque([s0])
+        while q:
+            c = q.popleft()
+            d = distf[c] + 1
+            for n in (c + 1, c - 1, c + SIZE, c - SIZE):
+                if okf[n] and distf[n] < 0:
+                    distf[n], par[n] = d, c
+                    q.append(n)
+        dist = np.array(distf, np.int32).reshape(SIZE, SIZE)
+        parent = np.array(par, np.int32).reshape(SIZE, SIZE)
+        k = 2 * int(SEE_RANGE / RES) + 1
+        unchecked = (self.free & ~self.seen & ~walls).astype(np.float32)
+        gain = cv2.boxFilter(unchecked, -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT) * RES * RES
+        rough = np.where(dist >= min_d / RES, gain - cost * dist * RES, -np.inf)
+        cands = []
+        for f in np.argsort(-rough, axis=None)[:4000]:
+            c = divmod(int(f), SIZE)
+            if not np.isfinite(rough[c]) or len(cands) == n_cand:
+                break
+            if all(abs(c[0] - d[0]) + abs(c[1] - d[1]) >= 5 for d in cands):  # spread out: 50 cm apart
+                cands.append(c)
+        rays = np.linspace(0, 2 * math.pi, 90, endpoint=False)
+        best, g = (-math.inf, 0.0), None
+        for c in cands:
+            v = unchecked[self._view(*self.xy(c), rays, SEE_RANGE, walls)]
+            real = float(np.count_nonzero(v)) * RES * RES  # unchecked floor a look-around there would really see
+            if real - cost * dist[c] * RES > best[0]:
+                best, g = (real - cost * dist[c] * RES, real), c
+        if g is None or best[1] < DONE_GAIN:
+            return None, best[1]
+        cells = [g]
+        while parent[cells[-1]] >= 0:
+            cells.append(divmod(int(parent[cells[-1]]), SIZE))
+        pts = [self.xy(c) for c in cells[::-1][1:]]
+        # keep only the corners: extend each straight leg while the line stays clear of walls
+        out, cur = [], (pose[0], pose[1])
+        for m in range(1, len(pts)):
+            if not self.clear(cur, pts[m], INFLATE, walls):
+                out.append(pts[m - 1])
+                cur = pts[m - 1]
+        return out + [pts[-1]], best[1]
+
+    def colours(self):
+        """Grid as BGR: dark = unknown, grey = floor (LiDAR), green = checked by the camera, blue = driven, white = wall."""
         img = np.full((SIZE, SIZE, 3), 35, np.uint8)
+        img[self.free] = (55, 55, 55)
+        img[self.seen] = (50, 105, 45)
         img[self.visited] = (110, 70, 30)
         img[self.walls()] = (235, 235, 235)
+        return img
+
+    def image(self, pose, trail=(), route=()):
+        """BGR picture of the 8 x 8 m around the robot (colours()), yellow = breadcrumbs, green line = path."""
+        x, y, th = pose
+        i, j = self.cell(x, y) or (SIZE // 2, SIZE // 2)
+        img = self.colours()
         i0, j0 = min(max(i - VIEW // 2, 0), SIZE - VIEW), min(max(j - VIEW // 2, 0), SIZE - VIEW)
         big = cv2.resize(img[i0:i0 + VIEW, j0:j0 + VIEW][::-1], (VIEW * SCALE, VIEW * SCALE),
                          interpolation=cv2.INTER_NEAREST)
@@ -127,9 +205,7 @@ class Map:
         def to_px(p):  # odom -> pixel
             dx, dy = p[0] - x, p[1] - y
             return scr(c * dx + sn * dy, -sn * dx + c * dy)
-        img = np.full((SIZE, SIZE, 3), 35, np.uint8)
-        img[self.visited] = (110, 70, 30)
-        img[self.walls()] = (235, 235, 235)
+        img = self.colours()
         # grid cell (col j, row i) -> pixel: the same rotation as scr(), written as one affine warp
         cx0 = self.origin[0] - x + (0.5 - SIZE / 2) * RES
         cy0 = self.origin[1] - y + (0.5 - SIZE / 2) * RES

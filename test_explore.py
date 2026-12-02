@@ -27,17 +27,36 @@ m.update((0.0, 0.0, math.pi / 2), scan_with(0.0, 1.0), AMIN, INC, LIDAR_YAW)
 assert hit_cells(m) == {(110, 100)}, hit_cells(m)  # facing +y
 assert m.visited[100, 100]
 
-# already drove along +x: exploring should not pick straight ahead again
-m = explore.Map()
-for x in np.arange(0, 3, 0.1):
-    m.update((x, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)  # marks the driven path as visited
-a = m.pick_heading((0.0, 0.0, 0.0), lambda a: 3.0)
-assert a is not None and abs(a) > 0.1, a  # anything but straight down the visited path
-# walls everywhere -> nothing to pick
-assert m.pick_heading((0.0, 0.0, 0.0), lambda a: 0.3) is None
-# only the left is open -> left
-assert abs(m.pick_heading((0.0, 0.0, 0.0), lambda a: 2.0 if abs(a - math.pi / 2) < 0.1 else 0.3) - math.pi / 2) < 1e-6
+# --- coverage search. Room 0..4 x -2..2 m split by a wall at x = 2 with a door at y 1..2; left half checked
+def room():
+    m = explore.Map()
+    m.cell(0.0, 0.0)
+    for xx in np.arange(-0.05, 4.06, 0.1):
+        for yy in np.arange(-2.05, 2.06, 0.1):
+            c = m.cell(xx, yy)
+            edge = xx < 0 or xx > 4 or abs(yy) > 2 or (abs(xx - 2) < 0.06 and yy < 1.0)
+            m.hits[c], m.free[c] = (15, False) if edge else (0, True)
+    return m
+m = room()
+m.seen[:, :m.cell(1.9, 0)[1]] = True
+path, gain = m.plan((0.5, -1.0, 0.0))
+assert path and gain > 2.0, (path, gain)
+assert path[-1][0] > 2.1, path  # goal on the unchecked side
+assert any(p[1] > 0.9 and abs(p[0] - 2) < 0.6 for p in path), path  # through the door
+pts = [(0.5, -1.0)] + path
+assert all(m.clear(a, b, 1) for a, b in zip(pts, pts[1:])), 'path cuts through the wall'
+# look around from 3 spots on the right: everything reachable is checked -> plan says done
+for a in np.arange(0, 2 * math.pi, 0.2):
+    for spot in ((3.0, 0.0), (3.0, -1.5), (3.0, 1.5)):
+        m.see((*spot, a), math.radians(42), rng=3.0)
+assert m.plan((0.5, -1.0, 0.0))[0] is None, 'should be done'
+# the wall stops the camera: looking left from the right half, the far side of the wall stays unchecked
+m = room()
+m.see((3.0, -1.0, math.pi), math.radians(42), rng=3.0)
+assert m.seen[m.cell(2.5, -1.0)] and not m.seen[m.cell(1.5, -1.0)]
 
+m = explore.Map()
+m.update((0.0, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
 m.mark_ahead((0.0, 0.0, 0.0))
 assert m.bumps[100, 102] and not m.clear((0.0, 0.0), (0.5, 0.0))
 assert m.image((0.0, 0.0, 0.3)).shape == (240, 240, 3)
@@ -74,12 +93,6 @@ for x in np.arange(0, 3.01, 0.05):
 n = len(t.pts)
 t.add(0.6, 0.2, lambda p, q: False)
 assert len(t.pts) == n + 1
-# unvisited open direction beats a longer visited one
-m = explore.Map()
-for x in np.arange(0, 3, 0.1):
-    m.update((x, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
-a = m.pick_heading((0.0, 0.0, 0.0), lambda a: 3.0 if abs(a) < 0.1 else 1.0)
-assert abs(a) > 0.1, a
 # person stands 1 m ahead for 5 s, then walks off: gone from the map within ~3 s; the wall behind stays
 def scan_ahead(d):
     r = np.full(N, 2.5)  # round room, wall 2.5 m away all around
