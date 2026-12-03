@@ -36,6 +36,8 @@ h1{font-size:20px;margin:0 auto 0 0}
 .sweep::before{content:'';position:absolute;width:300%;height:300%;left:calc(var(--cx) - 150%);top:calc(var(--cy) - 150%);
   background:conic-gradient(transparent 0 290deg,#3f62 320deg,#3f6b 357deg,#9f9 360deg);animation:sweep var(--rev,.14s) linear infinite}
 @keyframes sweep{to{transform:rotate(360deg)}}
+.fadein{animation:fadein 1s ease-out}
+@keyframes fadein{from{opacity:0}}
 .view span{position:absolute;left:6px;top:6px;background:#000a;padding:2px 8px;border-radius:4px;font-size:13px}
 /* same box as vision.BOX: center 25% */
 #box{position:absolute;left:37.5%;top:37.5%;width:25%;height:25%;border:3px dashed #3f3;display:none}
@@ -328,7 +330,10 @@ const power = i => {
   if (i.standby === wasStandby) return;
   wasStandby = i.standby;
   const cams = ['cam', 'mask', 'dcam'].map($).filter(Boolean);
-  if (i.standby) return cams.forEach(im => crt(im, false));
+  if (i.standby) return cams.forEach(im => {  // switch off, then the standby picture fades in
+    crt(im, false);
+    im.addEventListener('animationend', () => { if (wasStandby) im.classList.replace('crt-off', 'fadein'); }, {once: true});
+  });
   cams.forEach(im => {  // the first frame after waking (6 s at most: no camera, still play it)
     let done = false;
     const go = () => { if (!done) { done = true; crt(im, true); } };
