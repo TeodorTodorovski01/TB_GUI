@@ -42,7 +42,8 @@ bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin'
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
                             spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None, spot=False,
                             get_logger=lambda: types.SimpleNamespace(info=lambda m: None),
-                            run=None, save_run=lambda *a: None, end_run=lambda *a, **k: None)  # runs: test_runs.py
+                            run=None, save_run=lambda *a: None, end_run=lambda *a, **k: None,  # runs: test_runs.py
+                            stop_k=-1, hold_until=0.0)
 for name in ('reroute', 'explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view'):
     setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
 bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
@@ -69,10 +70,11 @@ def tick(segs, dt=0.1):
     return c
 
 
-closest, goals = math.inf, []
+closest, goals, holds = math.inf, [], [0]
 walker = lambda t: [((-1.6 + 0.5 * (t - 30), -1.5), (-1.3 + 0.5 * (t - 30), -1.5))] if 30 < t < 36 else []  # person crosses
 for k in range(9000):  # up to 900 s: the search should finish by itself well before
     bot.explore_step(clock[0])
+    holds[0] += bot.mode == 'spin' and bot.cmd == (0.0, 0.0) and 'holding' in bot.status
     if bot.goal and (not goals or goals[-1] != bot.goal):
         goals.append(bot.goal)
     if bot.returning:
@@ -83,6 +85,7 @@ for k in range(9000):  # up to 900 s: the search should finish by itself well be
         on = [bot.map.static[bot.map.cell(-1.5 + 0.1 * i, -1.5)] for i in range(25)]
         assert not any(on), 'person walking by was remembered as an obstacle'
 spots = bot.spots
+assert holds[0] >= 18 * len(spots), f'look-around should stop every half frame ({holds[0]} hold steps)'
 print(f'look-arounds: {len(spots)} at {[(round(a, 1), round(b, 1)) for a, b in spots]}, {plans[0]} plans')
 checked = (bot.map.seen & bot.map.free).sum() / max(1, bot.map.free.sum())
 print(f'search finished after {clock[0]:.0f} s: "{bot.status}", camera checked {checked:.0%} of the floor')
