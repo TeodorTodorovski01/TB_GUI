@@ -72,7 +72,7 @@ bot = types.SimpleNamespace(
     pose=START, map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0, searching=True, returning=False,
     following=False, status='', cmd=(0.0, 0.0), trail=explore.Trail(START[:2]), spots=[], path=[], goal=None, bans={},
     route=[], ir={}, _pts=(None, None), beacon={}, dock_vis=False, beacon_yaw=None, deaf_until=0.0, seek_t=0.0,
-    replan_t=0.0, prog=None, kroute=None, cbans={}, ck=0, pick_t=0.0, blocked=None, scan=None, steer_w=None, stop_k=-1, hold_until=0.0, seek=False, seen=1e12,
+    replan_t=0.0, prog=None, kroute=None, kplan_t=0.0, homing=False, cbans={}, ck=0, pick_t=0.0, blocked=None, scan=None, steer_w=None, stop_k=-1, hold_until=0.0, seek=False, seen=1e12,
     frame=np.zeros((250, 250, 3), np.uint8), battery=None, search_t=0.0, bumps=0, hz=None, until=0.0, crumbs=[],
     get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None),
     run=None, save_run=lambda *a: None, end_run=lambda *a, **k: None, blobs=lambda f: [])

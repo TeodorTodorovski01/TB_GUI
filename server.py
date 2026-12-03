@@ -31,7 +31,17 @@ DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def version():
-    """'branch @ commit' for the page title: version.txt (written by deploy.sh / demo.sh), else git, else ''."""
+    """'v1.1.0 - branch @ commit' for the page title: VERSION (release number, in git) + version.txt (written by
+    deploy.sh / demo.sh), else git, else ''."""
+    try:
+        with open(os.path.join(DIR, 'VERSION')) as f:
+            rel = 'v' + f.read().strip() + ' - '
+    except OSError:
+        rel = ''
+    return rel + _build()
+
+
+def _build():
     try:
         with open(os.path.join(DIR, 'version.txt')) as f:
             return f.read().strip()
@@ -143,6 +153,7 @@ class Bot(Node):
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
+        self.homing, self.kroute, self.kplan_t = False, None, 0.0  # return: homing on the beacon; route_known
         self.following, self.follow_box, self.follow_seen, self.follow_t0 = False, None, 0.0, 0.0  # follow person
         self.slam_r, self.slam_c0, self.slam_t = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1e9  # SLAM correction (on_slam)
         self.create_subscription(PoseStamped, '/slam/map_odom', self.on_slam, 1)
@@ -283,7 +294,7 @@ class Bot(Node):
         seek: Find dock - the same coverage search, the dock's IR beacon is the target (no camera, no calibration)."""
         if self.searching and self.run and self.seek == seek:
             return  # pressed again (double click, 2nd tab): keep going
-        self.seek = seek
+        self.seek, self.homing = seek, False
         base, where = runs.root()
         last = runs.latest(base)
         msg = None
@@ -500,7 +511,7 @@ class Bot(Node):
         if self.dock_wait:
             self.set_dock(self.pose)
         if self.docked is False:
-            self.trail.add(p.x, p.y, self.map.clear)  # breadcrumbs while off the dock
+            self.trail.add(self.pose[0], self.pose[1], self.map.clear)  # breadcrumbs (SLAM-corrected, like the map)
 
     def on_dock(self, m):
         if self.docked and not m.is_docked:  # just left the dock: new trail starts here
@@ -524,7 +535,7 @@ class Bot(Node):
         self.crumbs = [p for p in self.trail.pts if math.dist(p, s) >= explore.Trail.DOCK_GAP]
         self.ck, self.cbans, self.pick_t = len(self.crumbs) - 1, {}, 0.0
         self.prog, self.blocked = (time.monotonic(), self.pose[:2]), None
-        self.route, self.kroute = self.crumbs[::-1], None
+        self.route, self.kroute, self.kplan_t, self.homing = self.crumbs[::-1], None, 0.0, False
         self.searching, self.returning, self.mode, self.status = False, True, 'home', msg
         return True
 
@@ -857,6 +868,7 @@ class Bot(Node):
 
     def stop_search(self, msg):
         self.searching, self.returning, self.status, self.seek, self.following = False, False, msg, False, False
+        self.homing = False
         self.drive(0.0, 0.0)
         if self.run:  # stopped by itself (lifted, stuck, no data ...): the run stays open, Search carries on
             self.run_kind = 'stopped'
@@ -867,6 +879,7 @@ class Bot(Node):
         active: was it searching / returning (the web thread already cleared the flags, see do_GET)."""
         active = (self.searching or self.returning) if active is None else active
         self.searching, self.returning, self.status, self.seek, self.following = False, False, 'STOPPED', False, False
+        self.homing = False
         self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
         self.drive(0.0, 0.0)
         for g in self.goals:
@@ -947,7 +960,7 @@ class Bot(Node):
     def seek_home(self, msg):
         """Return ends with Find dock: the dock's IR beacon (or the Create3 seeing the dock) is where the dock really
         is - odometry drift can't move it. Same run; the floor counts as unchecked again so it can explore for the beam."""
-        self.returning, self.searching, self.seek = False, True, True
+        self.returning, self.searching, self.seek, self.homing = False, True, True, True  # homing: part of a return
         self.mode, self.path, self.goal, self.bans, self.spots = 'plan', [], None, {}, []
         self.seek_t, self.deaf_until, self.replan_t, self.prog = time.monotonic(), 0.0, 0.0, (time.monotonic(), self.pose[:2])
         self.map.seen[:] = False
@@ -962,11 +975,12 @@ class Bot(Node):
         if self.heard(within=1.0):
             return self.seek_home('dock beacon heard - homing on it')
         if self.crumbs:
-            if now >= self.pick_t:
-                self.pick_t = now + (0.5 if self.kroute is None else 2.0)
+            if now >= self.kplan_t:  # the way it knows, re-planned every 3 s (pure Python: ~0.1-0.5 s on the Pi)
+                self.kplan_t = now + 3.0
                 self.kroute = self.map.route_known(self.pose, self.crumbs[0])
-                if self.kroute is None:
-                    self.pick_crumb(now)
+            if self.kroute is None and now >= self.pick_t:  # no route on the map: crumb by crumb, re-picked every 0.5 s
+                self.pick_t = now + 0.5
+                self.pick_crumb(now)
             if math.dist(self.pose[:2], self.prog[1]) > 0.3:
                 self.prog = (now, self.pose[:2])
             elif now - self.prog[0] > 40:
@@ -995,7 +1009,7 @@ class Bot(Node):
                 if now - self.blocked > 3.0:  # re-plan (the map has the obstacle now); crumbs: skip this one for 15 s
                     if not self.kroute:
                         self.cbans[self.ck] = now + 15.0
-                    self.blocked, self.pick_t, self.kroute = None, 0.0, None
+                    self.blocked, self.pick_t, self.kplan_t, self.kroute = None, 0.0, 0.0, None
                 return
             self.blocked = None
             self.status = f'returning ({n})' if r == 'moving' else f'returning: turning ({n})'
@@ -1089,11 +1103,13 @@ class Bot(Node):
                 self.status = 'searching: waiting for camera / LiDAR / odometry'
                 return
             return self.stop_search('no camera/LiDAR/odometry data')
-        if self.battery is not None and self.battery < 15 and self.seek:  # breadcrumbs lead to the dock too: run over
+        if self.homing:
+            pass  # already on the way home (a return homing on the beacon): the battery checks below would restart it
+        elif self.battery is not None and self.battery < 15 and self.seek:  # breadcrumbs lead to the dock too: run over
             self.end_run('battery low - went home by the breadcrumbs')
             self.seek = False
             return self.start_return('battery low - returning to dock by the breadcrumbs') or self.stop_search('battery low - stopped')
-        if self.battery is not None and self.battery < 15:
+        elif self.battery is not None and self.battery < 15:
             if self.start_return(f'battery low - returning to dock, carries on at {RESUME_AT} %'):
                 self.run_kind = 'battery'
                 return self.save_run()
@@ -1137,10 +1153,11 @@ class Bot(Node):
         return min(lidar, cam) - BUMPER
 
     def start_follow(self):
-        self.following, self.follow_box, self.follow_seen, self.follow_t0 = True, None, 0.0, time.monotonic()
+        self.follow_box, self.follow_seen, self.follow_t0 = None, 0.0, time.monotonic()
         self.follow_p, self.follow_path, self.follow_plan_t, self.follow_route_until = None, [], 0.0, 0.0
         self.follow_prog, self.follow_arrived = (time.monotonic(), self.pose[:2] if self.pose else (0.0, 0.0)), 0.0
         self.searching = self.returning = False
+        self.following = True  # last: the ROS thread may run follow_step as soon as this is set
         self.mode, self.turn = 'follow', 1.0
         self.status = 'follow: looking for a person'
 
@@ -1157,6 +1174,9 @@ class Bot(Node):
         now = time.monotonic()
         if self.link_lost(now):
             return
+        if self.battery is not None and self.battery < 15:
+            self.following = False
+            return self.start_return('battery low - stopped following, returning to dock') or self.stop_search('battery low - stopped following')
         if self.frame is None or self.scan is None or self.pose is None:
             if now - self.follow_t0 < 15.0:
                 self.status = 'follow: waiting for camera / LiDAR / odometry'
@@ -1182,6 +1202,8 @@ class Bot(Node):
                 else:
                     self.status = f'follow: going to where the person was last seen ({lost:.0f} s)'
                     return
+            if not self.follow_seen and now - self.follow_t0 > 3 * FOLLOW_LOST:  # nobody in 30 s (and no page to STOP it)
+                return self.stop_search(f'follow: no person seen in {3 * FOLLOW_LOST:.0f} s - stopped')
             if self.follow_seen and now - max(self.follow_seen, self.follow_arrived) > FOLLOW_LOST:
                 return self.stop_search(f'follow: lost the person for {FOLLOW_LOST:.0f} s - stopped')
             self.status = 'follow: looking for the person' + (f' ({lost:.0f} s)' if self.follow_seen else '')
@@ -1267,8 +1289,9 @@ class Bot(Node):
         if front and (close or self.dock_vis):
             self.drive(0.0, 0.0)
             ok = self.act(self.dock_c, Dock.Goal())
-            self.end_run('found the dock', True)
-            self.searching, self.seek = False, False
+            if not self.homing:  # a return's homing: the run stays as the return left it (battery: carries on at 80 %)
+                self.end_run('found the dock', True)
+            self.searching, self.seek, self.homing = False, False, False
             self.status = 'dock found - docking...' if ok else 'dock found, but the dock action is not available'
             return
         homing = self.mode in ('beam', 'aim')
@@ -1335,6 +1358,8 @@ class Bot(Node):
             self.drive(0.0, 0.0)
             self.bans = {g: t for g, t in self.bans.items() if t > now}
             path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))  # scores unchecked floor only
+            if path is None and self.homing:  # no beacon anywhere it can reach: stop here, no return <-> homing loop
+                return self.stop_search('looked everywhere it can reach for the dock beacon, not heard - stopped, drive it to the dock')
             if path is None:
                 msg = 'searched everywhere it can reach - not found'
                 self.end_run(msg)

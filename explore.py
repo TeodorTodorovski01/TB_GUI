@@ -129,7 +129,7 @@ class Map:
         NEW_COST - the way it knows works, not the shortest (getting home matters, not the time). Waypoints every ~0.3 m
         along it (no corner cutting across new floor). None if the map has no way there."""
         start, g = self.cell(*pose[:2]), self.cell(*goal)
-        if start is None or g is None:
+        if start is None or g is None or not (0 < start[0] < SIZE - 1 and 0 < start[1] < SIZE - 1):
             return None
         walls = self.nav_walls() if soft else self.walls()
         blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
@@ -147,10 +147,12 @@ class Map:
             g = (max(0, g[0] - 5) + int(ii[k]), max(0, g[1] - 5) + int(jj[k]))
         okf, costf = ok.ravel().tolist(), np.where(self.visited, DRIVEN_COST, NEW_COST).ravel().tolist()
         s0, gf = si * SIZE + sj, g[0] * SIZE + g[1]
-        best, par, q = {s0: 0.0}, {s0: -1}, [(0.0, s0)]
+        gi, gj = g
+        h = lambda c: (lambda di, dj: DRIVEN_COST * (max(di, dj) + 0.414 * min(di, dj)))(abs(c // SIZE - gi), abs(c % SIZE - gj))
+        best, par, q = {s0: 0.0}, {s0: -1}, [(h(s0), 0.0, s0)]  # A*: octile distance x the cheapest cell, never too high
         steps = [(d, 1.0) for d in (1, -1, SIZE, -SIZE)] + [(d, 1.414) for d in (SIZE + 1, SIZE - 1, -SIZE + 1, -SIZE - 1)]
         while q:
-            c0, c = heapq.heappop(q)
+            _, c0, c = heapq.heappop(q)
             if c == gf:
                 break
             if c0 > best[c]:
@@ -161,7 +163,7 @@ class Map:
                     nc = c0 + f * costf[n]
                     if nc < best.get(n, math.inf):
                         best[n], par[n] = nc, c
-                        heapq.heappush(q, (nc, n))
+                        heapq.heappush(q, (nc + h(n), nc, n))
         if gf not in par:  # padded legs closed every way: they are soft, plan on the plain walls
             return self.route_known(pose, goal, soft=False) if soft else None
         cells = [gf]
@@ -207,6 +209,7 @@ class Map:
     def moved(self, old, new):
         """The odom frame changed (Create3 restarted, or drift fixed when it docked again): the dock was at pose old
         and is at pose new now. Moves every layer so the map lines up again. Returns f(x, y) for points (crumbs, spots)."""
+        self._nav = (None, None)  # cached driving walls are in the old frame
         d = new[2] - old[2]
         cd, sd = math.cos(d), math.sin(d)
         f = lambda x, y: (new[0] + cd * (x - old[0]) - sd * (y - old[1]), new[1] + sd * (x - old[0]) + cd * (y - old[1]))
@@ -239,7 +242,7 @@ class Map:
         (driving distance in cells, parent, walls); grids are None if the robot is off the map.
         goal (cell): stop as soon as it is reached (re-routing to a known goal)."""
         start = self.cell(pose[0], pose[1])
-        if start is None:
+        if start is None or not (0 < start[0] < SIZE - 1 and 0 < start[1] < SIZE - 1):  # grid edge: neighbours would wrap
             return None, None, None
         walls = self.nav_walls()
         blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0

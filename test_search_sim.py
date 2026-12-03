@@ -38,7 +38,7 @@ def clearance(x, y, segs):
 
 
 clamp01 = lambda v: max(0.0, min(1.0, v))
-bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
+bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, kplan_t=0.0, homing=False, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
                             spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None,
                             get_logger=lambda: types.SimpleNamespace(info=lambda m: None),
@@ -333,7 +333,7 @@ fb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), frame=np.zeros((250, 250, 3), n
                            until=0.0, following=True, follow_box=None, follow_seen=0.0, follow_t0=clock[0], nnb=(0.0, [], []),
                            ir={}, _pts=(None, None), status='', cmd=(0.0, 0.0), seen=1e12, map=explore.Map(), steer_w=None,
                            follow_p=None, follow_path=[], follow_plan_t=0.0, follow_route_until=0.0,
-                           follow_prog=(0.0, (0.0, 0.0)), follow_arrived=0.0,
+                           follow_prog=(0.0, (0.0, 0.0)), follow_arrived=0.0, battery=None,
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None))
 for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost', 'follow_route', 'go_to', 'start_follow', 'nav_points'):
     setattr(fb, name, types.MethodType(getattr(server.Bot, name), fb))
