@@ -1197,24 +1197,51 @@ def cpu_governor(g):
         subprocess.run(['sudo', '-n', '/usr/local/bin/tb4-cpufreq', g], timeout=3, check=True, capture_output=True)
     except Exception as e:
         print(f'cpu governor {g}: {e}', flush=True)
+def _arc_text(mask, text, c, r, top, scale, th):
+    """Draw text along a circle (radius r around c) into mask: top=True reads left to right over the top with the
+    letters' tops outward, top=False along the bottom with the tops inward (both upright to read)."""
+    f = cv2.FONT_HERSHEY_DUPLEX
+    ws = [cv2.getTextSize(ch, f, scale, th)[0][0] + 6 * scale for ch in text]
+    span, cum = sum(ws) / r, 0.0
+    for ch, w in zip(text, ws):
+        a = (-math.pi / 2 - span / 2 + (cum + w / 2) / r) if top else (math.pi / 2 + span / 2 - (cum + w / 2) / r)
+        cum += w
+        if ch == ' ':
+            continue
+        n = int(60 * scale)
+        tile = np.zeros((n, n), np.uint8)
+        (tw, tht), _ = cv2.getTextSize(ch, f, scale, th)
+        cv2.putText(tile, ch, ((n - tw) // 2, (n + tht) // 2), f, scale, 255, th, cv2.LINE_AA)
+        rot = -(math.degrees(a) + 90) if top else 90 - math.degrees(a)
+        tile = cv2.warpAffine(tile, cv2.getRotationMatrix2D((n / 2, n / 2), rot, 1.0), (n, n))
+        x, y = int(c + r * math.cos(a) - n / 2), int(c + r * math.sin(a) - n / 2)
+        np.maximum(mask[y:y + n, x:x + n], tile, out=mask[y:y + n, x:x + n])
+
+
 def _standby_jpg():
-    """Shown instead of every view while in standby: skunk.png (Skunk Works logo, black recoloured to the FEEIT blue)
-    behind the text. Logo missing or unreadable: text only."""
-    img = np.full((250, 250, 3), 30, np.float32)
+    """Shown instead of every view while in standby: a badge - FEEIT-blue ring, STANDBY along the inside top,
+    ASI - SKUNK WORKS along the bottom (darker blue), skunk.png (Skunk Works logo, black -> FEEIT blue) in the
+    middle. Drawn at 3x and shrunk (smooth edges). Logo missing or unreadable: badge without it."""
+    S, c = 750, 375
+    blue, dark = np.array((157, 98, 52), np.float32), np.array((112, 66, 30), np.float32)  # BGR #34629d (FEEIT logo), darker
+    img = np.full((S, S, 3), 24, np.float32)
     logo = cv2.imread(os.path.join(DIR, 'skunk.png'), cv2.IMREAD_UNCHANGED)
     if logo is not None and logo.ndim == 3 and logo.shape[2] == 4:
-        logo = cv2.resize(logo, (230, 230), interpolation=cv2.INTER_AREA).astype(np.float32)
+        n = 400
+        logo = cv2.resize(logo, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32)
         g, a = logo[..., :3].mean(axis=2, keepdims=True) / 255, logo[..., 3:] / 255
-        blue = np.array((157, 98, 52), np.float32)  # BGR #34629d, sampled from the FEEIT logo
-        col = blue + (255 - blue) * g  # black -> FEEIT blue, white stays white
-        img[10:240, 10:240] = col * a + img[10:240, 10:240] * (1 - a)
-    img = img.astype(np.uint8)
-    for k, (t, sc, y) in enumerate((('STANDBY', 0.9, 110), ('LiDAR off, camera idle', 0.45, 140), ('charging faster', 0.45, 162))):
-        th = 2 if k == 0 else 1
-        x = (250 - cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, sc, th)[0][0]) // 2
-        cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, (10, 10, 10), th + 4, cv2.LINE_AA)  # outline: readable on the logo
-        cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, (240, 240, 240), th, cv2.LINE_AA)
-    return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+        y0 = x0 = c - n // 2
+        img[y0:y0 + n, x0:x0 + n] = (blue + (255 - blue) * g) * a + img[y0:y0 + n, x0:x0 + n] * (1 - a)
+    ring = np.zeros((S, S), np.uint8)
+    cv2.circle(ring, (c, c), 350, 255, 20, cv2.LINE_AA)
+    top, bottom = np.zeros((S, S), np.uint8), np.zeros((S, S), np.uint8)
+    _arc_text(top, 'STANDBY', c, 296, True, 2.0, 5)
+    _arc_text(bottom, 'ASI - SKUNK WORKS', c, 296, False, 1.6, 4)
+    for m, col in ((ring, blue), (top, blue), (bottom, dark)):
+        k = m[..., None] / 255
+        img = col * k + img * (1 - k)
+    img = cv2.resize(img.astype(np.uint8), (250, 250), interpolation=cv2.INTER_AREA)
+    return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
 
 
 STANDBY_JPG = _standby_jpg()

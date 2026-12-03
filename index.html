@@ -37,6 +37,13 @@ h1{font-size:20px;margin:0 auto 0 0}
   background:conic-gradient(transparent 0 290deg,#3f62 320deg,#3f6b 357deg,#9f9 360deg);animation:sweep var(--rev,.14s) linear infinite}
 @keyframes sweep{to{transform:rotate(360deg)}}
 .fadein{animation:fadein 1s ease-out}
+/* standby: the displays act like an idle CRT - faint moving grain, scanlines, a slight flicker (after switch-off) */
+.crtfx{position:absolute;left:0;top:0;width:100%;aspect-ratio:1;border-radius:6px;pointer-events:none;opacity:0;
+  transition:opacity .4s;background:repeating-linear-gradient(0deg,#0005 0 1px,transparent 1px 3px),var(--noise);
+  mix-blend-mode:screen;animation:grain .3s steps(3) infinite,flicker 4s infinite}
+body.standby .crtfx{opacity:.16;transition-delay:.6s}
+@keyframes grain{33%{background-position:0 0,37px 61px}66%{background-position:0 0,-53px 19px}}
+@keyframes flicker{0%,100%{filter:brightness(1)}47%{filter:brightness(1)}48%{filter:brightness(1.6)}50%{filter:brightness(.8)}}
 @keyframes fadein{from{opacity:0}}
 .view span{position:absolute;left:6px;top:6px;background:#000a;padding:2px 8px;border-radius:4px;font-size:13px}
 /* same box as vision.BOX: center 25% */
@@ -319,6 +326,14 @@ const addSweep = (img, cx, cy) => {
 };
 addSweep($('map'), 50, 50);  // shortcut: robot is in the middle of the 8 m map except near its edges
 let wasStandby = null, sweepT0 = 0, sweepOff = 0;  // sweep started at (0 = off), ends at
+{  // grain tile for the standby CRT look, made once
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('2d'), d = g.createImageData(128, 128);
+  for (let k = 0; k < d.data.length; k += 4) { const v = Math.random() * 255; d.data.set([v, v, v, 255], k); }
+  g.putImageData(d, 0, 0);
+  document.documentElement.style.setProperty('--noise', `url(${cv.toDataURL()})`);
+  ['cam', 'mask', 'map', 'dcam', 'dmap'].forEach(id => $(id).insertAdjacentHTML('afterend', '<div class="crtfx"></div>'));
+}
 const crt = (im, on) => { im.classList.remove('crt-on', 'crt-off'); void im.offsetWidth; im.classList.add(on ? 'crt-on' : 'crt-off'); };
 const power = i => {
   const now = performance.now();
@@ -327,6 +342,7 @@ const power = i => {
     if (i.lidar_on && !sweepOff) sweepOff = now + 2500;
     if ((sweepOff && now > sweepOff) || now > sweepT0 + 15000) { sweepT0 = sweepOff = 0; sweeps.forEach(s => s.classList.remove('on')); }
   }
+  document.body.classList.toggle('standby', !!i.standby);
   if (i.standby === wasStandby) return;
   wasStandby = i.standby;
   const cams = ['cam', 'mask', 'map', 'dcam', 'dmap'].map($).filter(Boolean);
