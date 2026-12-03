@@ -38,12 +38,17 @@ h1{font-size:20px;margin:0 auto 0 0}
 @keyframes sweep{to{transform:rotate(360deg)}}
 .fadein{animation:fadein 1s ease-out}
 /* standby: the displays act like an idle CRT - faint moving grain, scanlines, a slight flicker (after switch-off) */
-.crtfx{position:absolute;left:0;top:0;width:100%;aspect-ratio:1;border-radius:6px;pointer-events:none;opacity:0;
-  transition:opacity .4s;background:repeating-linear-gradient(0deg,#0005 0 1px,transparent 1px 3px),var(--noise);
-  mix-blend-mode:screen;animation:grain .3s steps(3) infinite,flicker 4s infinite}
-body.standby .crtfx{opacity:.16;transition-delay:.6s}
-@keyframes grain{33%{background-position:0 0,37px 61px}66%{background-position:0 0,-53px 19px}}
-@keyframes flicker{0%,100%{filter:brightness(1)}47%{filter:brightness(1)}48%{filter:brightness(1.6)}50%{filter:brightness(.8)}}
+.crtfx{position:absolute;left:0;top:0;width:100%;aspect-ratio:1;border-radius:6px;pointer-events:none;overflow:hidden;
+  opacity:0;transition:opacity .4s}
+body.standby .crtfx{opacity:1;transition-delay:.6s}
+.crtfx::before{content:'';position:absolute;inset:0;background:var(--noise);mix-blend-mode:screen;opacity:.12;
+  animation:grain .3s steps(3) infinite,flicker 4s infinite}  /* grain */
+.crtfx::after{content:'';position:absolute;inset:0;animation:roll 7s linear infinite;  /* scanlines + rolling refresh band */
+  background:repeating-linear-gradient(0deg,#000b 0 1px,transparent 1px 3px),
+             linear-gradient(transparent,#ffffff14 50%,transparent) 0 0/100% 25% no-repeat}
+@keyframes grain{33%{background-position:37px 61px}66%{background-position:-53px 19px}}
+@keyframes flicker{0%,47%,100%{opacity:.12}48%{opacity:.3}50%{opacity:.06}}
+@keyframes roll{from{background-position:0 0,0 -40%}to{background-position:0 0,0 140%}}
 @keyframes fadein{from{opacity:0}}
 .view span{position:absolute;left:6px;top:6px;background:#000a;padding:2px 8px;border-radius:4px;font-size:13px}
 /* same box as vision.BOX: center 25% */
