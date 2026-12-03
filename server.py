@@ -132,6 +132,7 @@ class Bot(Node):
         self.ir, self.ir_sub, self.hz, self._gaps = {}, None, (0.0, []), (None, [])
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
+        self.sbox = []  # calibration box of each shot (centre x, y, size; fractions): the user can move it per shot
         # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
         # call(): rclpy is not thread-safe, and creating/destroying subscriptions or sending action goals from the web
         # threads while the executor waits is the likely cause of the malloc() crashes (server restarts, run lost)
@@ -586,22 +587,23 @@ class Bot(Node):
         """Settings of the active mode (what the fine-tune sliders change)."""
         return self.cfg if self.det_mode == 'color' else self.nnt and self.nnt['cfg']
 
-    def capture(self):
+    def capture(self, box=(0.5, 0.5, vision.BOX)):
         if self.frame is None:
             return 'no camera image'
         if len(self.samples) >= SHOTS:
             self.samples, self.sdets = [], []
+        self.sbox = self.sbox[:len(self.samples)] + [box]  # samples may have been cleared / popped: realign
         if self.det_mode == 'nn':
             return self.capture_nn()
         self.samples.append(self.frame)  # full frames: colour from the box, shape from the whole object
-        r = vision.hsv_range([vision.crop_box(f) for f in self.samples])
+        r = vision.hsv_range([vision.crop_box(f, b) for f, b in zip(self.samples, self.sbox)])
         if r is None:
             self.samples.pop()
             return 'no clear colour in the green square - move the object closer so it fills it'
         # live preview after every shot; keeps the user's shape/size settings from before
         self.cfg = {**DEFAULTS, **(self.cfg or {}), **vision.to_cfg(r),
                     'ref_v': round(sum(map(vision.brightness, self.samples)) / len(self.samples), 1)}
-        self.shape = vision.learn_shape(self.samples, r)
+        self.shape = vision.learn_shape(self.samples, r, [b[:2] for b in self.sbox])
         self.names['color'] = None
         if len(self.samples) < SHOTS:
             return f'shot {len(self.samples)}/{SHOTS} taken'
@@ -614,7 +616,7 @@ class Bot(Node):
         self.samples.append(f)
         d = self.cam_dets(f)  # calibrate with the same net the search will use
         self.sdets.append(nn.detect(f) if d is None else d)
-        t = nn.learn(self.samples, self.sdets)
+        t = nn.learn(self.samples, self.sdets, [b[:2] for b in self.sbox])
         if isinstance(t, str):
             self.samples.pop(), self.sdets.pop()
             return t
@@ -1147,6 +1149,18 @@ class Bot(Node):
 bot = None
 
 
+def box_q(q):
+    """Calibration box from ?bx=&by=&bs= (centre x, y and size, fractions of the picture), kept inside the picture."""
+    try:
+        cx, cy, s = (float(q[k][0]) for k in ('bx', 'by', 'bs'))
+    except (KeyError, ValueError):
+        return 0.5, 0.5, vision.BOX
+    if not all(map(math.isfinite, (cx, cy, s))):
+        return 0.5, 0.5, vision.BOX
+    s = clamp(s, 0.05, 0.8)
+    return clamp(cx, s / 2, 1 - s / 2), clamp(cy, s / 2, 1 - s / 2), s
+
+
 def pi_power():
     """Raspberry Pi supply: 'ok' / 'undervoltage now' / 'undervoltage since boot' (firmware flags), None if unknown.
     Undervoltage is what reboots / crashes a Pi when the motors pull hard on a low battery."""
@@ -1194,7 +1208,7 @@ class H(BaseHTTPRequestHandler):
                     bot.call(bot.wake)
                 except TimeoutError as e:
                     return self.reply(503, f'robot busy, try again ({e})')
-                bot.status = bot.capture()
+                bot.status = bot.capture(box_q(q))
                 return self.reply(200, bot.status)
         except (ValueError, KeyError, IndexError) as e:
             return self.reply(400, f'bad request: {e}')
@@ -1257,7 +1271,8 @@ class H(BaseHTTPRequestHandler):
             x, z = clamp(x, -0.1, 0.3), clamp(z, -1.0, 1.0)
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
-            bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
+            free = time.monotonic() - bot.drive_seen < 1.0 or q.get('free') == ['1']  # drive page open / calibrating
+            bot.searching = False; bot.drive(x, z, free_reverse=free)
             return self.reply(200, 'ok')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
@@ -1330,7 +1345,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, bot.status)
             return self.reply(400, 'do = save, load or delete')
         if u.path == '/api/capture':
-            bot.status = bot.capture(); return self.reply(200, bot.status)
+            bot.status = bot.capture(box_q(q)); return self.reply(200, bot.status)
         if u.path == '/api/reset':
             bot.samples, bot.sdets, bot.status = [], [], 'shots cleared'; return self.reply(200, bot.status)
         if u.path == '/api/search':

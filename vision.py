@@ -1,13 +1,15 @@
 import cv2
 import numpy as np
 
-BOX = 0.25  # calibration box = center 25% of width/height (index.html draws the same box)
+BOX = 0.25  # default calibration box: centre 25% of width/height (index.html moves / resizes it: W A S D, Q E)
 
 
-def crop_box(bgr):
+def crop_box(bgr, box=(0.5, 0.5, BOX)):
+    """box = (centre x, centre y, size) as fractions of the picture."""
     h, w = bgr.shape[:2]
-    y0, x0 = int(h * (1 - BOX) / 2), int(w * (1 - BOX) / 2)
-    return bgr[y0:h - y0, x0:w - x0]
+    cx, cy, s = box
+    x0, y0 = int(w * (cx - s / 2)), int(h * (cy - s / 2))
+    return bgr[max(0, y0):y0 + int(h * s), max(0, x0):x0 + int(w * s)]
 
 
 MIN_S = 60  # pixels below this saturation are grey/white/black: background, glare, shadow - never the target
@@ -112,14 +114,16 @@ def features(c):
             a / ha if ha else 0, max(w, h) / max(min(w, h), 1)]
 
 
-def learn_shape(frames, ranges):
-    """Shape limits from the object in the calibration box, or None if it was never fully in view."""
+def learn_shape(frames, ranges, centres=None):
+    """Shape limits from the object in the calibration box, or None if it was never fully in view.
+    centres: the box centre (x, y fractions) of each shot; default the middle."""
     fs = []
-    for f in frames:
+    for i, f in enumerate(frames):
         H, W = f.shape[:2]
+        cx, cy = centres[i] if centres else (0.5, 0.5)
         for c in cv2.findContours(mask(f, ranges), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             x, y, w, h = cv2.boundingRect(c)
-            if cv2.pointPolygonTest(c, (W / 2, H / 2), False) >= 0 and x > 0 and y > 0 and x + w < W and y + h < H:
+            if cv2.pointPolygonTest(c, (W * cx, H * cy), False) >= 0 and x > 0 and y > 0 and x + w < W and y + h < H:
                 fs.append(features(c))
     if not fs:
         return None

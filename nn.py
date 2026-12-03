@@ -60,13 +60,14 @@ def similar(a, b):
     return 1 - cv2.compareHist(np.float32(a), np.float32(b), cv2.HISTCMP_BHATTACHARYYA)
 
 
-def learn(frames, dets_per_frame):
+def learn(frames, dets_per_frame, centres=None):
     """From the calibration shots (and NN detections on each): {'cls': [ids], 'hist': [...]} or an error string.
-    Each shot needs a detection over the green square's centre."""
+    Each shot needs a detection over the green square's centre (centres: per shot, x, y fractions; default the middle)."""
     votes, hists = {}, []
-    for f, dets in zip(frames, dets_per_frame):
+    for i, (f, dets) in enumerate(zip(frames, dets_per_frame)):
         H, W = f.shape[:2]
-        on = [d for d in dets if d[2][0] <= W / 2 <= d[2][0] + d[2][2] and d[2][1] <= H / 2 <= d[2][1] + d[2][3]]
+        cx, cy = (W * centres[i][0], H * centres[i][1]) if centres else (W / 2, H / 2)
+        on = [d for d in dets if d[2][0] <= cx <= d[2][0] + d[2][2] and d[2][1] <= cy <= d[2][1] + d[2][3]]
         if not on:
             return 'the neural net sees nothing in the green square - move closer or turn the object'
         k, s, box = max(on, key=lambda d: d[1])

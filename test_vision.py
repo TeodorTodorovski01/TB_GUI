@@ -94,3 +94,11 @@ before = light.gain.copy()
 light.update(np.full((250, 250, 3), OR, np.uint8))
 assert np.allclose(light.gain, before)
 print('ok')
+# moved / resized calibration box (index.html W A S D, Q E): crops there, shape learnt from the object under its centre
+f = np.zeros((250, 250, 3), np.uint8); f[:] = (120, 120, 120); cv2.circle(f, (80, 50), 20, (20, 30, 220), -1)
+c = vision.crop_box(f, (0.32, 0.2, 0.1))
+assert c.shape[:2] == (25, 25) and (c == (20, 30, 220)).all(axis=2).all(), 'off-centre box crops the object'
+assert vision.crop_box(f).shape[:2] == (62, 62)  # default: centre 25 %
+r = vision.hsv_range([c] * 4)
+assert r is not None and vision.learn_shape([f] * 4, r, [(0.32, 0.2)] * 4) and vision.learn_shape([f] * 4, r) is None
+print('calibration box ok')

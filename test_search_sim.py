@@ -264,3 +264,7 @@ assert server.Bot.target_gap(tg, 0.0, (100, 40, 60, 60)) == math.inf  # above th
 tg.lidar = lambda b, h: 0.30 + server.BUMPER - server.LIDAR_X  # tall thing: LiDAR says 30 cm, camera row says far
 assert abs(server.Bot.target_gap(tg, 0.0, (100, 60, 60, 70)) - 0.30) < 0.01
 print('target gap ok')
+# calibration box from the page's query: kept inside the picture, junk -> default
+assert server.box_q({'bx': ['0.99'], 'by': ['0'], 'bs': ['0.2']}) == (0.9, 0.1, 0.2)
+assert server.box_q({'bx': ['nan'], 'by': ['0.5'], 'bs': ['0.2']}) == server.box_q({}) == (0.5, 0.5, server.vision.BOX)
+print('box query ok')
