@@ -728,7 +728,7 @@ class Bot(Node):
 
     def jpeg(self, kind, span=6.0):
         """Picture for the page, drawn at most every RENDER_DT[kind] however many viewers ask (per zoom: span m)."""
-        if self.standby and kind != 'map':
+        if self.standby:  # every view, map too: camera and LiDAR are off
             return STANDBY_JPG
         now = time.monotonic()
         t, jpg = self._jpg.get((kind, span), (0.0, None))
@@ -1197,30 +1197,27 @@ def cpu_governor(g):
         subprocess.run(['sudo', '-n', '/usr/local/bin/tb4-cpufreq', g], timeout=3, check=True, capture_output=True)
     except Exception as e:
         print(f'cpu governor {g}: {e}', flush=True)
-_img = np.full((250, 250, 3), 30, np.uint8)
+def _standby_jpg():
+    """Shown instead of every view while in standby: skunk.png (Skunk Works logo, black recoloured to the FEEIT blue)
+    behind the text. Logo missing or unreadable: text only."""
+    img = np.full((250, 250, 3), 30, np.float32)
+    logo = cv2.imread(os.path.join(DIR, 'skunk.png'), cv2.IMREAD_UNCHANGED)
+    if logo is not None and logo.ndim == 3 and logo.shape[2] == 4:
+        logo = cv2.resize(logo, (230, 230), interpolation=cv2.INTER_AREA).astype(np.float32)
+        g, a = logo[..., :3].mean(axis=2, keepdims=True) / 255, logo[..., 3:] / 255
+        blue = np.array((157, 98, 52), np.float32)  # BGR #34629d, sampled from the FEEIT logo
+        col = blue + (255 - blue) * g  # black -> FEEIT blue, white stays white
+        img[10:240, 10:240] = col * a + img[10:240, 10:240] * (1 - a)
+    img = img.astype(np.uint8)
+    for k, (t, sc, y) in enumerate((('STANDBY', 0.9, 110), ('LiDAR off, camera idle', 0.45, 140), ('charging faster', 0.45, 162))):
+        th = 2 if k == 0 else 1
+        x = (250 - cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, sc, th)[0][0]) // 2
+        cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, (10, 10, 10), th + 4, cv2.LINE_AA)  # outline: readable on the logo
+        cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, (240, 240, 240), th, cv2.LINE_AA)
+    return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
 
 
-def _bez(*p, n=24):  # cubic Bezier through 4 points -> polyline (for the emblem)
-    t = np.linspace(0, 1, n)[:, None]
-    p = np.array(p, float)
-    return ((1 - t) ** 3 * p[0] + 3 * (1 - t) ** 2 * t * p[1] + 3 * (1 - t) * t ** 2 * p[2] + t ** 3 * p[3]).astype(np.int32)
-
-
-# dim skunk emblem behind the text (original drawing: side view, tail up, white stripe; not the Lockheed Martin
-# Skunk Works trademark art). Coordinates in a 200 x 150 box, placed at (25, 45)
-_o, _c, _s = np.array([25, 45]), (52, 52, 52), (95, 95, 95)
-cv2.polylines(_img, [_bez((140, 92), (182, 78), (196, 36), (170, 16)) + _o, _bez((170, 16), (150, 2), (118, 10), (120, 34)) + _o,
-                     _bez((120, 34), (122, 50), (142, 50), (146, 40)) + _o], False, _c, 26, cv2.LINE_AA)
-cv2.ellipse(_img, (96 + 25, 100 + 45), (54, 28), 0, 0, 360, _c, -1, cv2.LINE_AA)
-cv2.fillPoly(_img, [np.array([(52, 92), (30, 88), (12, 104), (30, 113), (54, 112)]) + _o, np.array([(40, 88), (46, 72), (54, 88)]) + _o], _c, cv2.LINE_AA)
-for _x, _h in ((58, 18), (78, 17), (112, 17), (132, 19)):
-    cv2.rectangle(_img, (_x + 25, 116 + 45), (_x + 36, 116 + 45 + _h), _c, -1)
-cv2.polylines(_img, [np.vstack([_bez((16, 103), (40, 90), (70, 78), (110, 76)), _bez((110, 76), (150, 72), (172, 40), (158, 20))]) + _o],
-              False, _s, 6, cv2.LINE_AA)
-for _k, (_t, _sc, _y) in enumerate((('STANDBY', 0.9, 110), ('LiDAR off, camera idle', 0.45, 140), ('charging faster', 0.45, 162))):
-    _w = cv2.getTextSize(_t, cv2.FONT_HERSHEY_SIMPLEX, _sc, 2 if _k == 0 else 1)[0][0]
-    cv2.putText(_img, _t, ((250 - _w) // 2, _y), cv2.FONT_HERSHEY_SIMPLEX, _sc, (200, 200, 200), 2 if _k == 0 else 1)
-STANDBY_JPG = cv2.imencode('.jpg', _img)[1].tobytes()  # shown instead of the camera while in standby
+STANDBY_JPG = _standby_jpg()
 
 # page actions that count as using the robot: they wake it from standby / keep it awake. Just watching doesn't
 WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/seek', '/api/home', '/api/undock', '/api/dock',

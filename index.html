@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 *{box-sizing:border-box}
-body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:760px;margin-inline:auto}
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:960px;margin-inline:auto}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 h1{font-size:20px;margin:0 auto 0 0}
 .badge.wake{border:0;color:inherit;cursor:pointer;background:#5e35b1}
@@ -329,7 +329,7 @@ const power = i => {
   }
   if (i.standby === wasStandby) return;
   wasStandby = i.standby;
-  const cams = ['cam', 'mask', 'dcam'].map($).filter(Boolean);
+  const cams = ['cam', 'mask', 'map', 'dcam', 'dmap'].map($).filter(Boolean);
   if (i.standby) return cams.forEach(im => {  // switch off, then the standby picture fades in
     crt(im, false);
     im.addEventListener('animationend', () => { if (wasStandby) im.classList.replace('crt-off', 'fadein'); }, {once: true});

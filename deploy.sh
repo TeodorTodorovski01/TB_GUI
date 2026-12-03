@@ -10,7 +10,7 @@ else
   ssh $H 'cp -a ~/webui ~/webui.prev-$(date +%Y%m%d-%H%M%S) && ls -d ~/webui.prev-* | head -n -5 | xargs -r rm -rf'  # keep 5
   # what the page title shows: branch @ commit (+ '*' if there are uncommitted changes), deploy time
   echo "$(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo '*') ($(date +%m-%d\ %H:%M))" > version.txt
-  scp -q version.txt server.py explore.py vision.py nn.py runs.py $(ls filters.py 2>/dev/null) index.html robot.svg start.sh setup_usb.sh setup_oakd_nn.sh $H:webui/
+  scp -q version.txt server.py explore.py vision.py nn.py runs.py $(ls filters.py 2>/dev/null) index.html robot.svg skunk.png start.sh setup_usb.sh setup_oakd_nn.sh $H:webui/
 fi
 ssh -t $H 'sudo systemctl kill -s KILL tb4web; sudo systemctl restart tb4web'
 for i in $(seq 20); do curl -s -m2 "http://$IP:8000/api/info" | grep -q status && { echo "up: http://$IP:8000"; exit 0; }; sleep 2; done
