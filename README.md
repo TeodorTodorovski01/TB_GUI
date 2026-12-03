@@ -190,8 +190,10 @@ Measured with the main page open in NN mode: `server.py` 235 % -> 89 % CPU, Pi i
   again after 3 s; nothing while the tab is hidden). The server draws each picture once per `RENDER_DT` however many
   viewers there are; maps at 5/s. Colour detection runs once per frame for search and view together.
 - Every page request times out after 2.5 s, so hung requests can't block STOP. HTTP keep-alive.
-- Lost connection to the page (no `/api/info` poll for 2 s): search / return **pause** (robot stands still) and carry
-  on when the page is back; stopped only after 60 s.
+- Lost connection to the page (no `/api/info` poll for 2 s): a search **pauses** (robot stands still) and carries on
+  if the page is back within 10 s; after that it **goes home and docks** by the breadcrumbs (the run stays unfinished:
+  Carry on later). Return to dock and Find dock keep going. **Follow person keeps following** (keeps ~1 m, stands
+  still if the person comes closer - never backs up; stops after losing the person for 10 s).
 - Neural net: only while searching (flat out) or while someone watches the camera view (1/s); model loaded on first
   use; 2 OpenCV threads.
 - IR sensors (59 msgs/s, ~18 % CPU just to receive) subscribed only while the drive page is open.

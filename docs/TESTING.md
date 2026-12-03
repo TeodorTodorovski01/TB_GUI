@@ -11,7 +11,7 @@ Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` o
 | test_explore.py | map, coverage planner, steering, breadcrumbs, drive-map image |
 | test_vision.py | colour detector, light adaptation |
 | test_nn.py / test_nn_camera.py | CPU neural net; OAK-D detection messages |
-| test_search_sim.py | search, return home, Find dock, reverse limit, link loss, IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room) |
+| test_search_sim.py | search, return home, Find dock, reverse limit, link loss (pause, then home; follow carries on), IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room) |
 | test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
 | test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
 | test_known_bugs.py / test_tester2.py / test_known_bugs2.py | regressions found by tester passes |
