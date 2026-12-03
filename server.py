@@ -136,6 +136,7 @@ class Bot(Node):
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
+        self.scan_t, self.lidar_hz = 0.0, 7.0  # last scan; LiDAR turns per second (RPLIDAR ~7 until measured)
         self.sbox = []  # calibration box of each shot (centre x, y, size; fractions): the user can move it per shot
         # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
         # call(): rclpy is not thread-safe, and creating/destroying subscriptions or sending action goals from the web
@@ -230,6 +231,10 @@ class Bot(Node):
 
     def on_scan(self, m):
         self.scan = m
+        now = time.monotonic()  # the driver sends one scan per turn: arrival rate = how fast the LiDAR spins (page sweep)
+        if 0.03 < now - self.scan_t < 1.0:
+            self.lidar_hz = 0.8 * self.lidar_hz + 0.2 / (now - self.scan_t)
+        self.scan_t = now
         if self.pose:
             with self.cv:
                 self.map.update(self.pose, m.ranges, m.angle_min, m.angle_increment, LIDAR_YAW)
@@ -1298,7 +1303,8 @@ class H(BaseHTTPRequestHandler):
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
-                                               'bat': bot.battery_health(), 'version': VERSION}), 'application/json')
+                                               'bat': bot.battery_health(), 'version': VERSION, 'lidar_hz': round(bot.lidar_hz, 1),
+                                               'lidar_on': time.monotonic() - bot.scan_t < 0.5}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz
