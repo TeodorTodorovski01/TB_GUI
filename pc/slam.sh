@@ -13,5 +13,5 @@ podman rm -f tbslam >/dev/null 2>&1
 podman run -d --name tbslam --network host --ipc host -e ROS_DOMAIN_ID=0 -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
   -v "$PWD":/pc:ro,z tbgui-pc bash -c "source /opt/ros/jazzy/setup.bash &&
     (python3 /pc/slam_relay.py &) &&
-    exec ros2 run slam_toolbox async_slam_toolbox_node --ros-args --params-file /pc/slam_params.yaml" >/dev/null &&
+    exec ros2 launch slam_toolbox online_async_launch.py slam_params_file:=/pc/slam_params.yaml autostart:=true"  # lifecycle node: the launch configures + activates it >/dev/null &&
   echo "SLAM running (pc/slam.sh log to watch, pc/slam.sh stop to end)"
