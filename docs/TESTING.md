@@ -1,0 +1,42 @@
+# Testing
+
+## Automated (PC)
+
+Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` once, then `.ci/test.sh`
+(all files below), or `.ci/test.sh test_x.py ...` for some. A change is done only when the whole suite passes.
+
+| File | Covers |
+|---|---|
+| test_filters.py | Kalman target track (noise, misses, outliers), distance fusion, command ramp |
+| test_explore.py | map, coverage planner, steering, breadcrumbs, drive-map image |
+| test_vision.py | colour detector, light adaptation |
+| test_nn.py / test_nn_camera.py | CPU neural net; OAK-D detection messages |
+| test_search_sim.py | search, return home, Find dock, reverse limit, link loss, IR slowing, battery ETA/health, standby (simulated room) |
+| test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
+| test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
+| test_known_bugs.py / test_tester2.py / test_known_bugs2.py | regressions found by tester passes |
+
+## Simulator (PC, by hand)
+
+`.ci/demo.sh` → http://localhost:8000 and /drive (`.ci/demo.sh stop`). Simulated robot (`.ci/demo_robot.py`):
+drivable base, furnished LiDAR room, IR sensors, ray-cast camera with an orange ball in the calibration square,
+dock with an IR beam, battery, and real-world noise (LiDAR dropouts/strays, IR spikes, camera flicker/blur).
+
+Check after UI or search changes: calibrate on the ball → back off → Search → "found it (~30 cm)"; drive at a wall
+on /drive (IR arcs turn red, cm values drop); Undock → drive away → Find dock (IR) → docks.
+
+## Robot test procedure
+
+Deploy: `./deploy.sh <ip>` (backup, copy, restart, check), undo: `./deploy.sh <ip> --rollback`.
+Watch: `journalctl -u tb4web -f` and the run's `log.txt` (health lines: load, memory, temperature, throttling).
+
+- [ ] SSH key works (`ssh ubuntu@<ip>` without a password)
+- [ ] (optional) baseline: old code, one search, note where it crashes
+- [ ] deploy `experimental`; search past spot 4 with no crash; second search right after
+- [ ] `setup_usb.sh` with a stick; reload the page mid-search → "Carry on run N" continues; dock/charge → carries on at 80 %
+- [ ] drive page: sticker centred, IR arcs match reality; calibrate `IR_A` with a ruler at 5 / 10 / 20 cm
+- [ ] battery drop-down shows real values (capacity, cell voltage, temperature, Pi supply)
+- [ ] search stops 30 cm (± 5) from the ball: measure
+- [ ] Find dock: blue band when the beam is heard; docks from ~2 m away and from behind an obstacle
+- [ ] deploy `exp/filters`: compare stutter and lost targets with experimental; rollback if worse
+- [ ] OAK-D NN (`setup_oakd_nn.sh --apply`, restarts turtlebot4): detections arrive, boxes line up

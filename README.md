@@ -224,6 +224,8 @@ gone until `sudo systemctl restart turtlebot4`. The camera stays powered; nobody
 
 ## Tests
 
+Plan and state: [docs/PLAN.md](docs/PLAN.md). Test list, simulator and robot test checklist: [docs/TESTING.md](docs/TESTING.md).
+
 On the PC (robot-like container: ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` once, then `.ci/test.sh`.
 Deploy from the PC: `./deploy.sh [robot ip]` (backup, copy, restart, check); `./deploy.sh [ip] --rollback` undoes it.
 

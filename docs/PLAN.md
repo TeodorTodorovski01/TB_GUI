@@ -1,0 +1,37 @@
+# Plan
+
+**Goal:** TurtleBot 4 (Create3 + RPi 4, ROS 2 Jazzy) web UI that searches a room for a target (colour or neural net),
+drives up to it, finds its way home (breadcrumbs or the dock's IR beacon), and survives crashes, bad Wi-Fi and
+charging breaks. Runs on the robot (`tb4web.service`, port 8000).
+
+## State (2026-12-03)
+
+Built and green in the PC container (`.ci/test.sh`), **none of it run on the real robot yet**:
+
+| Feature | Branch | Robot-tested |
+|---|---|---|
+| One ROS thread (`Bot.call`): likely fix for the crash at search spot 3-4 | experimental | no |
+| Runs on a USB stick, carry on after crash / reload / charge | experimental | no |
+| Drive page: robot sticker, IR to scale in cm, map zoom, map in place of the Drive panel | experimental | no |
+| Battery health drop-down | experimental | no |
+| Search drives up to the target, stops 30 cm away (LiDAR + camera floor distance) | experimental | no |
+| Find dock (IR beacon), blue band on the video while the beam is heard | experimental | no |
+| Filters: Kalman target track, LiDAR+camera fusion, IR median, command ramp | exp/filters | no |
+| OAK-D on-chip neural net (`setup_oakd_nn.sh`) | experimental | no |
+
+## Next steps
+
+1. SSH key on the robot (`ssh-copy-id ubuntu@<ip>`).
+2. Robot test day: [TESTING.md](TESTING.md#robot-test-procedure), in order.
+3. Merge `exp/filters` into `experimental` if it beats it on the robot.
+4. Last resort if the Pi still struggles: web hosting on the PC (port 9000), robot only runs ROS.
+
+## Open bugs / risks
+
+- Crash at search spot 3-4: fix untested on the robot.
+- `IR_A` = 10.9 is a guess: calibrate with a ruler (wall at 5 / 10 / 20 cm).
+- Camera distance assumes a level camera and a target on the floor.
+- Real dock IR opcodes, `dock_visible` and Dock action range unverified.
+- OAK-D NN topic, model and box scale unverified.
+- Filter tuning (missed frames ridden out, ramp limits) only tuned in the simulator.
+- `DMAP_BACK` (server.py) must equal `BACK` (index.html).
