@@ -524,7 +524,7 @@ class Bot(Node):
         self.crumbs = [p for p in self.trail.pts if math.dist(p, s) >= explore.Trail.DOCK_GAP]
         self.ck, self.cbans, self.pick_t = len(self.crumbs) - 1, {}, 0.0
         self.prog, self.blocked = (time.monotonic(), self.pose[:2]), None
-        self.route = self.crumbs[::-1]
+        self.route, self.kroute = self.crumbs[::-1], None
         self.searching, self.returning, self.mode, self.status = False, True, 'home', msg
         return True
 
@@ -538,8 +538,10 @@ class Bot(Node):
         if HazardDetection.WHEEL_DROP in kinds:
             return self.stop_search('wheel dropped (lifted?) - stopped')
         if kinds & {HazardDetection.BUMP, HazardDetection.CLIFF, HazardDetection.STALL} and self.mode != 'backoff':
-            if self.pose:
-                self.map.mark_ahead(self.pose)
+            if self.pose:  # mark where it was hit: the side bumpers report themselves
+                side = {'bump_left': 1.0, 'bump_front_left': 0.5, 'bump_front_right': -0.5, 'bump_right': -1.0}
+                a = max((side.get(d.header.frame_id, 0.0) for d in m.detections), key=abs, default=0.0)
+                self.map.mark_ahead((self.pose[0], self.pose[1], self.pose[2] + a))
             self.bumps += self.returning
             if self.bumps > 3:
                 return self.stop_search('bumped 4 times on the way home - stopped, drive it manually')
@@ -932,7 +934,7 @@ class Bot(Node):
         ok = [k for k in range(min(self.ck, len(self.crumbs) - 1) + 1) if self.cbans.get(k, 0) < now]
         if not ok:  # all blocked: try them all again
             self.cbans, ok = {}, list(range(min(self.ck, len(self.crumbs) - 1) + 1))
-        w = self.map.walls()
+        w = self.map.nav_walls()
         k = next((k for k in ok if math.dist(self.crumbs[k], (x, y)) <= explore.Trail.REACH
                   and self.map.clear((x, y), self.crumbs[k], 2, w)), None)
         if k is None:
@@ -942,22 +944,47 @@ class Bot(Node):
         self.ck = k
         self.route = self.crumbs[k::-1]
 
+    def seek_home(self, msg):
+        """Return ends with Find dock: the dock's IR beacon (or the Create3 seeing the dock) is where the dock really
+        is - odometry drift can't move it. Same run; the floor counts as unchecked again so it can explore for the beam."""
+        self.returning, self.searching, self.seek = False, True, True
+        self.mode, self.path, self.goal, self.bans, self.spots = 'plan', [], None, {}, []
+        self.seek_t, self.deaf_until, self.replan_t, self.prog = time.monotonic(), 0.0, 0.0, (time.monotonic(), self.pose[:2])
+        self.map.seen[:] = False
+        self.status = msg
+
     def return_step(self):
+        """Home: the dock's beacon heard -> home on it (seek_step). Else drive to the last breadcrumb before the dock
+        along route_known (the way it has driven, re-planned every 2 s so new obstacles and bumps are avoided), or
+        crumb by crumb if the map has no way. At the end: dock if the dock is there, else look for its beacon."""
         x, y, yaw = self.pose
         now = time.monotonic()
+        if self.heard(within=1.0):
+            return self.seek_home('dock beacon heard - homing on it')
         if self.crumbs:
             if now >= self.pick_t:
-                self.pick_crumb(now)
-                self.pick_t = now + 0.5
+                self.pick_t = now + (0.5 if self.kroute is None else 2.0)
+                self.kroute = self.map.route_known(self.pose, self.crumbs[0])
+                if self.kroute is None:
+                    self.pick_crumb(now)
             if math.dist(self.pose[:2], self.prog[1]) > 0.3:
                 self.prog = (now, self.pose[:2])
             elif now - self.prog[0] > 40:
-                return self.stop_search('no way home found for 40 s - stopped, drive it closer to the dock')
-            r = self.go_to(*self.crumbs[self.ck], RETURN_V, 0.25)
-            n = f'{self.ck + 1} crumbs to go'
+                return self.seek_home('no way home found for 40 s - looking for the dock beacon instead')
+            if self.kroute:
+                while len(self.kroute) > 1 and math.dist(self.kroute[0], (x, y)) < 0.3:
+                    self.kroute.pop(0)
+                target, n, self.route = self.kroute[0], f'{math.dist((x, y), self.crumbs[0]):.1f} m to go', self.kroute
+            else:
+                target, n = self.crumbs[self.ck], f'{self.ck + 1} crumbs to go'
+            r = self.go_to(*target, RETURN_V, 0.25)
             if r == 'arrived':
                 self.blocked = None
-                if self.ck == 0:
+                if self.kroute:
+                    self.kroute.pop(0)
+                    if not self.kroute:
+                        self.crumbs, self.route = [], []
+                elif self.ck == 0:
                     self.crumbs, self.route = [], []
                 else:
                     self.ck, self.pick_t = self.ck - 1, 0.0
@@ -965,12 +992,16 @@ class Bot(Node):
             if r == 'blocked':
                 self.blocked = self.blocked or now
                 self.status = f'returning: way ahead blocked, looking for another ({n})'
-                if now - self.blocked > 3.0:  # skip this crumb for 15 s, pick another
-                    self.cbans[self.ck], self.blocked, self.pick_t = now + 15.0, None, 0.0
+                if now - self.blocked > 3.0:  # re-plan (the map has the obstacle now); crumbs: skip this one for 15 s
+                    if not self.kroute:
+                        self.cbans[self.ck] = now + 15.0
+                    self.blocked, self.pick_t, self.kroute = None, 0.0, None
                 return
             self.blocked = None
             self.status = f'returning ({n})' if r == 'moving' else f'returning: turning ({n})'
             return
+        if not self.dock_vis:  # where the dock should be, but the Create3 doesn't see it: odometry drifted
+            return self.seek_home('back where the dock should be, but it is not here (odometry drift) - looking for its IR beacon')
         # last crumb reached: turn to the dock (trail start), then the Create3 Dock action takes over
         tx, ty = self.trail.pts[0]
         e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
@@ -988,6 +1019,21 @@ class Bot(Node):
         if self._pts[0] is not s:
             self._pts = (s, explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X, 3.0))
         return self._pts[1]
+
+    def nav_points(self, soft=True):
+        """What the steering avoids: LiDAR points + IR (bumper height: low things, legs) + padded legs and bump marks
+        from the map (near_points), all in the robot frame."""
+        fwd, left = self.points()
+        f, l = [fwd], [left]
+        for k, v in self.ir.items():
+            a = IR_DIR.get(k)
+            if a is not None and v >= IR_SLOW:  # same curve as the page: d = sqrt(10.9 / v) - 2 cm from the bumper
+                d = BUMPER + max(0.0, math.sqrt(10.9 / v) - 0.02)
+                f.append(np.array([d * math.cos(a)])); l.append(np.array([d * math.sin(a)]))
+        if soft:
+            mf, ml = self.map.near_points(self.pose)
+            f.append(mf); l.append(ml)
+        return np.concatenate(f), np.concatenate(l)
 
     def ir_view(self):
         """IR proximity -> (speed factor 0.25..1, turn push rad/s away from the closer side). Very close readings mark
@@ -1014,9 +1060,12 @@ class Bot(Node):
         if d < reach:
             return 'arrived'
         want = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)
-        fwd, left = self.points()
+        fwd, left = self.nav_points()
         prev = explore.angle_diff(self.steer_w, yaw) if self.steer_w is not None else None
         b = explore.steer(fwd, left, want, min(NEED, max(0.1, d - 0.17)), HALF_W, prev)
+        if b is None:  # boxed in by the map's padded legs / bump marks: they are soft, steer on what LiDAR + IR see now
+            fwd, left = self.nav_points(soft=False)
+            b = explore.steer(fwd, left, want, min(NEED, max(0.1, d - 0.17)), HALF_W, prev)
         self.steer_w = None if b is None else yaw + b  # remembered in odom, so it holds while the robot turns
         if b is None:
             self.drive(0.0, 0.0)

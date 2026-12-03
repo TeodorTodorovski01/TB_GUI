@@ -15,6 +15,7 @@ Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` o
 | test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
 | test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
 | test_known_bugs.py / test_tester2.py / test_known_bugs2.py | regressions found by tester passes |
+| test_stress.py | furnished room (legs the LiDAR half sees, a shoe only IR sees), search + return, with and without odometry drift: bumps, coverage, docks |
 
 ## Simulator (PC, by hand)
 
@@ -44,3 +45,5 @@ Watch: `journalctl -u tb4web -f` and the run's `log.txt` (health lines: load, me
 - [ ] pick class "cup" (or other) → Search finds a cup without calibration
 - [ ] Follow person: walk away slowly, turn a corner, step out of view and back; STOP ends it
 - [ ] `pc/slam.sh` running: drive a loop, badge SLAM: PC; stop it mid-drive → badge off, robot carries on
+- [ ] chairs + table in the room: search doesn't drive between chair legs; return goes the way it came and docks
+- [ ] Return from far without SLAM: when the beacon is heard it homes on it (status "dock beacon heard")

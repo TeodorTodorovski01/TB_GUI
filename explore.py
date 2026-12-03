@@ -1,6 +1,7 @@
 """LiDAR + odometry grid map and coverage search: go look where the camera hasn't looked yet."""
 import math
 from collections import deque
+import heapq
 import cv2
 import numpy as np
 
@@ -15,6 +16,11 @@ FREE_MAX = 5.0        # m: free space (and fading) only traced this far, in 10 c
 SEE_RANGE = 1.0       # m the camera counts as checked: small things are only reliably detected this close
 MAX_GO = 3.0          # m of driving: next look-around spot is picked within this, further only if nothing is left near
 INFLATE = 2           # cells: the robot centre keeps 20 cm from walls (Create3 radius 17 cm)
+LEG_CELLS = 3         # occupied blobs this small (cells) = a chair / table leg or a pole: the LiDAR sees them only now
+LEG_PAD = 1           # and then and the bumper hits them, so they get a cell extra: robot centre ~30 cm off a leg, so
+                      # a chair's legs (~40 cm apart) close up, a table's long side (~1.3 m) stays open
+RECENT = 20           # scans (~2.5 s): a cell hit this recently still counts for driving, even if the last scans missed it
+DRIVEN_COST, NEW_COST = 1.0, 5.0  # return route: per cell it has driven / floor it only saw (route_known)
 DONE_GAIN = 0.3       # m2: when no reachable spot shows more unchecked floor than this, the search is over
 
 
@@ -23,6 +29,8 @@ class Map:
         self.hits = np.zeros((SIZE, SIZE), np.uint8)  # LiDAR evidence per cell: + when hit, - when seen through
         self.bumps = np.zeros((SIZE, SIZE), bool)  # bumper / cliff spots: the LiDAR can't see these, so they stay
         self.visited = np.zeros((SIZE, SIZE), bool)  # under the robot
+        self.hit_n = np.full((SIZE, SIZE), -10 ** 6, np.int32)  # scan number of the last hit (nav_walls: RECENT)
+        self._nav = (None, None)
         self.free = np.zeros((SIZE, SIZE), bool)  # LiDAR has seen through it: floor that exists
         self.seen = np.zeros((SIZE, SIZE), bool)  # the camera has looked at it (this search)
         self.origin = None  # odom (x, y) at the map centre
@@ -58,6 +66,7 @@ class Map:
         hit = self._add(x + r[ok] * np.cos(a[ok]), y + r[ok] * np.sin(a[ok]), HIT)
         self.free |= through
         self.n += 1
+        self.hit_n[hit] = self.n
         occ = self.hits >= 2
         self.occ_n[~occ] = 0
         self.occ_n[occ & (self.occ_n == 0)] = self.n
@@ -82,6 +91,85 @@ class Map:
     def walls(self):
         return (self.hits >= 2) | self.static | self.bumps
 
+    def nav_walls(self):
+        """walls() for driving: plus cells hit in the last RECENT scans (a thin leg missed by the last few scans is still
+        there), and small blobs (legs, poles) padded by LEG_PAD - a chair's legs close up into one block instead of
+        gaps the robot tries to squeeze through. Cached per scan."""
+        key = (self.n, int(np.count_nonzero(self.bumps)), int(np.count_nonzero(self.static)))  # cheap next to the rest
+        if self._nav[0] == key:
+            return self._nav[1]
+        w = self.walls() | (self.n - self.hit_n < RECENT)
+        pads = self.bumps.copy()
+        k, lab, st, _ = cv2.connectedComponentsWithStats(w.astype(np.uint8), connectivity=8)
+        small = np.nonzero(st[1:, cv2.CC_STAT_AREA] <= LEG_CELLS)[0] + 1
+        if len(small):
+            legs = np.isin(lab, small).astype(np.uint8)
+            pads |= cv2.dilate(legs, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * LEG_PAD + 1,) * 2)) > 0
+            w = w | pads
+        self._nav, self.pads = (key, w), pads
+        return w
+
+    def near_points(self, pose, r=1.2):
+        """Padded legs and bump marks within r m as points in the robot frame (fwd, left), for the live steering:
+        a leg the current scan happens to miss, or a low thing only the bumper / IR found, still blocks the way."""
+        self.nav_walls()
+        c = self.cell(pose[0], pose[1])
+        if c is None:
+            return np.zeros(0), np.zeros(0)
+        k = int(r / RES) + 1
+        i0, j0 = max(0, c[0] - k), max(0, c[1] - k)
+        ii, jj = np.nonzero(self.pads[i0:c[0] + k + 1, j0:c[1] + k + 1])
+        dx = (jj + j0 - SIZE / 2 + 0.5) * RES + self.origin[0] - pose[0]
+        dy = (ii + i0 - SIZE / 2 + 0.5) * RES + self.origin[1] - pose[1]
+        co, si = math.cos(pose[2]), math.sin(pose[2])
+        return dx * co + dy * si, -dx * si + dy * co
+
+    def route_known(self, pose, goal, soft=True):
+        """Way home: the cheapest route where cells the robot has driven cost DRIVEN_COST and floor it only saw costs
+        NEW_COST - the way it knows works, not the shortest (getting home matters, not the time). Waypoints every ~0.3 m
+        along it (no corner cutting across new floor). None if the map has no way there."""
+        start, g = self.cell(*pose[:2]), self.cell(*goal)
+        if start is None or g is None:
+            return None
+        walls = self.nav_walls() if soft else self.walls()
+        blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
+        si, sj = start
+        near = (slice(max(0, si - 3), si + 4), slice(max(0, sj - 3), sj + 4))
+        blocked[near] = self.walls()[near]
+        ok = (self.free | self.visited) & ~blocked
+        ok[start] = True
+        ok[0, :] = ok[-1, :] = ok[:, 0] = ok[:, -1] = False
+        if not ok[g]:  # goal itself too close to something now: nearest open cell within 0.5 m
+            ii, jj = np.nonzero(ok[max(0, g[0] - 5):g[0] + 6, max(0, g[1] - 5):g[1] + 6])
+            if not len(ii):
+                return None
+            k = np.argmin((ii - min(5, g[0])) ** 2 + (jj - min(5, g[1])) ** 2)
+            g = (max(0, g[0] - 5) + int(ii[k]), max(0, g[1] - 5) + int(jj[k]))
+        okf, costf = ok.ravel().tolist(), np.where(self.visited, DRIVEN_COST, NEW_COST).ravel().tolist()
+        s0, gf = si * SIZE + sj, g[0] * SIZE + g[1]
+        best, par, q = {s0: 0.0}, {s0: -1}, [(0.0, s0)]
+        steps = [(d, 1.0) for d in (1, -1, SIZE, -SIZE)] + [(d, 1.414) for d in (SIZE + 1, SIZE - 1, -SIZE + 1, -SIZE - 1)]
+        while q:
+            c0, c = heapq.heappop(q)
+            if c == gf:
+                break
+            if c0 > best[c]:
+                continue
+            for d, f in steps:
+                n = c + d
+                if okf[n]:
+                    nc = c0 + f * costf[n]
+                    if nc < best.get(n, math.inf):
+                        best[n], par[n] = nc, c
+                        heapq.heappush(q, (nc, n))
+        if gf not in par:  # padded legs closed every way: they are soft, plan on the plain walls
+            return self.route_known(pose, goal, soft=False) if soft else None
+        cells = [gf]
+        while par[cells[-1]] >= 0:
+            cells.append(par[cells[-1]])
+        cells = cells[::-1][1:]
+        return [self.xy(divmod(c, SIZE)) for c in cells[2::3]] + [self.xy(g)] if cells else [self.xy(g)]
+
     def mark_ahead(self, pose, d=0.25):
         """Bump / cliff: mark the spot in front of the robot as blocked."""
         x, y, th = pose
@@ -92,7 +180,7 @@ class Map:
     def clear(self, p, q, r=2, w=None):
         """True if the straight line p -> q (odom x, y) has no obstacle within r cells (robot width).
         w: walls() if the caller already has it (it costs a full-grid pass)."""
-        w = self.walls() if w is None else w
+        w = self.nav_walls() if w is None else w
         n = int(math.hypot(q[0] - p[0], q[1] - p[1]) / (RES / 2)) + 1
         for t in np.linspace(0, 1, n):
             c = self.cell(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
@@ -153,11 +241,11 @@ class Map:
         start = self.cell(pose[0], pose[1])
         if start is None:
             return None, None, None
-        walls = self.walls()
+        walls = self.nav_walls()
         blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
         si, sj = start
         near = (slice(max(0, si - 3), si + 4), slice(max(0, sj - 3), sj + 4))
-        blocked[near] = walls[near]  # the robot may sit closer to a wall than INFLATE (on the dock): let it out
+        blocked[near] = self.walls()[near]  # it may sit closer to a wall than INFLATE (on the dock), or in a leg's pad: let it out
         ok = (self.free | self.visited) & ~blocked
         ok[start] = True
         ok[0, :] = ok[-1, :] = ok[:, 0] = ok[:, -1] = False  # grid edge: flat neighbours below can't wrap rows
@@ -224,7 +312,7 @@ class Map:
 
     def path_clear(self, pose, path):
         """True while the remaining path doesn't run into anything on the map (robot width, no extra margin)."""
-        w, pts = self.walls(), [tuple(pose[:2])] + list(path)
+        w, pts = self.nav_walls(), [tuple(pose[:2])] + list(path)
         return all(self.clear(a, b, 1, w) for a, b in zip(pts, pts[1:]))
 
     def gain_at(self, xy, walls=None):
@@ -246,6 +334,7 @@ class Map:
         if dist is None:
             return None, 0.0, None
         k = 2 * int(SEE_RANGE / RES) + 1
+        nav, walls = walls, self.walls()  # padded legs are for driving; the camera sees past them
         unchecked = (self.free & ~self.seen & ~walls).astype(np.float32)
         gain = cv2.boxFilter(unchecked, -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT) * RES * RES
         ok = dist >= min_d / RES
@@ -272,7 +361,7 @@ class Map:
                 break
         if g is None:
             return None, 0.0, None
-        return self._corners(pose, parent, g, walls), best[1], self.xy(g)
+        return self._corners(pose, parent, g, nav), best[1], self.xy(g)
 
     def colours(self):
         """Grid as BGR: dark = unknown, grey = floor (LiDAR), green = checked by the camera, blue = driven,

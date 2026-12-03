@@ -38,13 +38,13 @@ def clearance(x, y, segs):
 
 
 clamp01 = lambda v: max(0.0, min(1.0, v))
-bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
+bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
                             spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None,
                             get_logger=lambda: types.SimpleNamespace(info=lambda m: None),
                             run=None, save_run=lambda *a: None, end_run=lambda *a, **k: None,  # runs: test_runs.py
                             stop_k=-1, hold_until=0.0)
-for name in ('reroute', 'explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view'):
+for name in ('reroute', 'explore_step', 'start_return', 'return_step', 'pick_crumb', 'go_to', 'points', 'ir_view', 'nav_points', 'seek_home', 'heard'):
     setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
 bot.drive = lambda x, z: setattr(bot, 'cmd', (x, z))
 bot.stop_search = lambda msg: (setattr(bot, 'searching', False), setattr(bot, 'returning', False), setattr(bot, 'status', msg), bot.drive(0, 0))
@@ -110,6 +110,7 @@ for k in range(4000):
         if clearance(cx, cy, SEGS) > 0.45:
             person = [((cx - nx, cy - ny), (cx + nx, cy + ny))]
             print(f'person steps in at ({cx:.1f}, {cy:.1f})')
+    bot.dock_vis = math.hypot(*bot.pose[:2]) < 1.0  # the Create3 sees the dock (no beacon in this room)
     bot.return_step()
     if docked:
         break
@@ -334,7 +335,7 @@ fb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), frame=np.zeros((250, 250, 3), n
                            follow_p=None, follow_path=[], follow_plan_t=0.0, follow_route_until=0.0,
                            follow_prog=(0.0, (0.0, 0.0)), follow_arrived=0.0,
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None))
-for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost', 'follow_route', 'go_to', 'start_follow'):
+for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost', 'follow_route', 'go_to', 'start_follow', 'nav_points'):
     setattr(fb, name, types.MethodType(getattr(server.Bot, name), fb))
 fb.drive = lambda x, z: setattr(fb, 'cmd', (x, z))
 fb.stop_search = lambda msg: (setattr(fb, 'following', False), setattr(fb, 'status', msg), fb.drive(0, 0))

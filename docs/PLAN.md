@@ -19,7 +19,8 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Filters: Kalman target track, LiDAR+camera fusion, IR median, command ramp | exp/filters | no |
 | OAK-D on-chip neural net (`setup_oakd_nn.sh`) | experimental | yes: 15 Hz detections |
 | SLAM on the PC (`pc/slam.sh`), fallback to odometry | experimental2 | connects + corrects; no drive test yet |
-| Pick a YOLO class (no calibration), Follow person | experimental2 | no (simulator only) |
+| Pick a YOLO class (no calibration), Follow person (map routes round obstacles) | experimental2 | no (simulator only) |
+| Return along the driven way + beacon homing; padded legs; IR in steering; side bump marks | experimental3 | no (stress sim) |
 
 ## Next steps
 

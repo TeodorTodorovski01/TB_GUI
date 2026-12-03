@@ -141,16 +141,25 @@ Two layers, like the short/long-term costmaps in real robots:
   the steering away from the closer side; a very close reading (low things under the LiDAR) is marked on the map.
 - Nothing open: "blocked" -> the caller waits 3 s, then picks another goal / crumb.
 
-## Return to dock (breadcrumbs)
+## Return to dock (the way it knows, then the beacon)
 
-While off the dock the robot drops a crumb every 0.3 m (trail resets at each undock, cleared on dock). Coming back
-near an older crumb cuts the loop (at crumb 30, back next to 12: trail becomes 0..12), unless the map shows a wall
-between them. *Return to dock*, or
-battery < 15% during a search, drives back **point to point**: every 0.5 s while driving it re-picks the crumb
-closest to the dock that is within 4 m and has a clear straight line on the map (jumps over loops and detours);
-none clear -> the next crumb after the nearest one (it drove that way, so it was passable). Blocked 3 s: that crumb
-is skipped for 15 s and another picked. No progress for 40 s: stops. Stops ~0.6 m from the dock facing it, then
-runs the Create3 Dock action. Sim: a person steps onto the way home -> it goes around and docks.
+While off the dock the robot drops a crumb every 0.3 m (trail resets at each undock, cleared on dock). *Return to
+dock*, or battery < 15% during a search, drives to the last crumb before the dock along **the way it has driven**:
+a map route where driven floor costs 1 and floor it only saw costs 5 (`explore.route_known`) - getting home matters,
+not the time. Re-planned every 2 s, so new obstacles and bumps (marked on the side that was hit) are avoided; no
+route on the map -> crumb by crumb as before. **The dock's IR beacon heard on the way: it homes on it** (Find
+dock's beam homing), since odometry drift can't move the beacon. At the end: the Create3 sees the dock -> Dock
+action; it doesn't (drift) -> looks for the beacon. No progress for 40 s -> looks for the beacon too.
+
+## Thin legs, low things, IR
+
+Chair / table legs are 2-3 cm: the LiDAR sees them only in some scans and the bumper hits them. For driving the map
+(`nav_walls`) keeps cells hit in the last ~2.5 s and pads small blobs (legs, poles) by a cell, so a chair's legs
+close up into one block (a table's long side stays open). The live steering avoids LiDAR points **plus IR hits**
+(bumper height: low things the LiDAR misses) plus padded legs and bump marks near it; the padding is soft - boxed in
+by it, it steers on what LiDAR + IR see, and plans ignore it to get out of a pocket.
+`test_stress.py`: furnished room (table, 5 chairs, coffee table, desk, couch, lamp, a shoe only IR sees), whole search
++ return, with and without odometry drift: 0 bumps, docks both times (old code: 4 bumps home / stuck 4.6 m away).
 
 ## Find dock (IR beacon)
 
