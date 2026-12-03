@@ -1233,8 +1233,12 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         if self.close_connection:
             self.send_header('Connection', 'close')  # the client opens a fresh connection for its next request
-        self.end_headers()
-        self.wfile.write(b)
+        try:
+            self.end_headers()
+            self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError):  # browser left mid-reply (reload, tab closed): not an error
+            self.close_connection = True
+
     def route(self, u, q):
         if u.path in WAKES:
             bot.wake()
