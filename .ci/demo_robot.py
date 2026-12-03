@@ -1,12 +1,13 @@
 """Placeholder robot for viewing the web UI on the PC: drivable base (/cmd_vel -> /odom), a furnished 6x6 m room
 for the LiDAR, IR sensors from the same room, a drawn camera view with an orange ball, battery, dock actions, and a person walking a slow loop (for Follow
 person) with fake OAK-D neural-net detections of the person and the ball."""
-import math, time, threading
+import math, os, time, threading
 import numpy as np, cv2, rclpy
 from rclpy.node import Node
 from rclpy.action import ActionServer
 from rclpy.executors import SingleThreadedExecutor
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import TwistStamped, TransformStamped
+from tf2_ros import TransformBroadcaster, StaticTransformBroadcaster
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
@@ -69,6 +70,15 @@ class Demo(Node):
         s.ry, s.rx = np.mgrid[0:250, 0:250]
         s.vig = (1 - 0.35 * (((s.rx - 125) / 125) ** 2 + ((s.ry - 125) / 125) ** 2) / 2)[..., None]  # lens vignette
         s.create_subscription(TwistStamped, '/cmd_vel', s.on_cmd, 10)
+        # tf like the real robot (SLAM on the PC needs it: pc/slam.sh sim). DEMO_DRIFT=1: wheels 2 % / turns 3 % off,
+        # so odometry drifts from the truth as on the robot and SLAM has something to correct
+        s.drift = (1.02, 1.03) if os.environ.get('DEMO_DRIFT') == '1' else (1.0, 1.0)
+        s.ox, s.oy, s.oth = s.x, s.y, s.th  # what the wheels say
+        s.tf = TransformBroadcaster(s)
+        s.tfs = StaticTransformBroadcaster(s)
+        t = TransformStamped(); t.header.frame_id, t.child_frame_id = 'base_link', 'rplidar_link'
+        t.transform.translation.z = 0.193; t.transform.rotation.z, t.transform.rotation.w = math.sin(math.pi / 4), math.cos(math.pi / 4)
+        s.tfs.sendTransform(t)
         s.odom = s.create_publisher(Odometry, '/odom', 10); s.scan = s.create_publisher(LaserScan, '/scan', 10)
         s.dock = s.create_publisher(DockStatus, '/dock_status', 10); s.bat = s.create_publisher(BatteryState, '/battery_state', 10)
         s.img = s.create_publisher(Image, '/oakd/rgb/preview/image_raw', 10)
@@ -90,12 +100,27 @@ class Demo(Node):
         if not s.docked:
             s.th += s.w * dt
             nx, ny = s.x + s.v * dt * math.cos(s.th), s.y + s.v * dt * math.sin(s.th)
-            if cast(nx, ny, np.linspace(0, 2 * math.pi, 36, endpoint=False)).min() > 0.18: s.x, s.y = nx, ny
-        m = Odometry(); m.pose.pose.position.x, m.pose.pose.position.y = s.x, s.y
-        m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(s.th / 2), math.cos(s.th / 2); s.odom.publish(m)
+            s.oth += s.w * dt * s.drift[1]
+            if cast(nx, ny, np.linspace(0, 2 * math.pi, 36, endpoint=False)).min() > 0.18:
+                s.x, s.y = nx, ny
+                s.ox, s.oy = s.ox + s.v * dt * s.drift[0] * math.cos(s.oth), s.oy + s.v * dt * s.drift[0] * math.sin(s.oth)
+        m = Odometry(); m.header.stamp = s.get_clock().now().to_msg(); m.header.frame_id, m.child_frame_id = 'odom', 'base_link'
+        m.pose.pose.position.x, m.pose.pose.position.y = s.ox, s.oy
+        m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(s.oth / 2), math.cos(s.oth / 2); s.odom.publish(m)
+        t = TransformStamped(); t.header, t.child_frame_id = m.header, 'base_link'
+        t.transform.translation.x, t.transform.translation.y = s.ox, s.oy
+        t.transform.rotation = m.pose.pose.orientation; s.tf.sendTransform(t)
+
+    def teleport(s, x, y, th):
+        """Dock / undock moves: the wheels' odometry moves the same way (in the robot's own frame)."""
+        dx, dy = x - s.x, y - s.y
+        fx, fy = math.cos(s.th) * dx + math.sin(s.th) * dy, -math.sin(s.th) * dx + math.cos(s.th) * dy
+        s.ox, s.oy = s.ox + math.cos(s.oth) * fx - math.sin(s.oth) * fy, s.oy + math.sin(s.oth) * fx + math.cos(s.oth) * fy
+        s.oth += th - s.th
+        s.x, s.y, s.th = x, y, th
 
     def pub_scan(s):
-        m = LaserScan(); m.header.stamp = s.get_clock().now().to_msg(); n = 720
+        m = LaserScan(); m.header.stamp = s.get_clock().now().to_msg(); m.header.frame_id = 'rplidar_link'; n = 720
         m.angle_min, m.angle_increment, m.range_min, m.range_max = -math.pi, 2 * math.pi / n, 0.15, 12.0
         a = m.angle_min + m.angle_increment * np.arange(n) + math.pi / 2 + s.th  # LiDAR turned 90 deg like the real one
         r = np.minimum(cast(s.x, s.y, a), ray_circle(s.x, s.y, a, *person_at(time.monotonic() - s.t0), PERSON_R))
@@ -216,7 +241,7 @@ class Demo(Node):
         s.img.publish(Image(height=250, width=250, encoding='bgr8', step=750, data=img.tobytes()))
 
     def undock(s, gh):
-        time.sleep(1.0); s.docked = False; s.x, s.y, s.th = 0.4, 0.0, 0.0; gh.succeed(); return Undock.Result(is_docked=False)
+        time.sleep(1.0); s.docked = False; s.teleport(0.4, 0.0, 0.0); gh.succeed(); return Undock.Result(is_docked=False)
 
     def do_dock(s, gh):
         """Like the Create3: only from in front of the dock, within ~1.5 m with the beam in sight; drives in over ~3 s."""
@@ -226,7 +251,7 @@ class Demo(Node):
         x0, y0, t0 = s.x, s.y, s.th
         t1 = t0 + math.atan2(math.sin(math.pi - t0), math.cos(math.pi - t0))  # end facing the dock
         for k in range(1, 61):
-            f = k / 60; s.x, s.y, s.th = x0 * (1 - f), y0 * (1 - f), t0 + (t1 - t0) * f; time.sleep(0.05)
+            f = k / 60; s.teleport(x0 * (1 - f), y0 * (1 - f), t0 + (t1 - t0) * f); time.sleep(0.05)
         s.docked = True; gh.succeed(); return Dock.Result(is_docked=True)
 
 
