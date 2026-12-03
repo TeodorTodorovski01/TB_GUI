@@ -38,7 +38,7 @@ def clearance(x, y, segs):
 
 
 clamp01 = lambda v: max(0.0, min(1.0, v))
-bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, kplan_t=0.0, homing=False, kept=None, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
+bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, kplan_t=0.0, homing=False, kept=None, nav2_go=lambda *a: None, nav2_goal=None, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
                             spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None,
                             get_logger=lambda: types.SimpleNamespace(info=lambda m: None),
@@ -130,7 +130,7 @@ print(f'HFOV {math.degrees(server.HFOV):.1f} deg')
 print('ok')
 # reverse limit: 10 cm without driving forward, unless free_reverse (drive page); forward resets it
 sent = []
-rb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), rev_from=None, status='', pub=types.SimpleNamespace(publish=sent.append),
+rb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), rev_from=None, nav2_goal=None, status='', pub=types.SimpleNamespace(publish=sent.append),
                            get_clock=lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: server.TwistStamped().header.stamp)))
 drive = lambda x, free=False: (server.Bot.drive(rb, x, 0.0, free), sent[-1].twist.linear.x)[1]
 assert drive(-0.1) == -0.1

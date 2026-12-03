@@ -22,6 +22,23 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Pick a YOLO class (no calibration), Follow person (map routes round obstacles) | experimental2 | no (simulator only) |
 | Return along the driven way + beacon homing; padded legs; IR in steering; side bump marks | main (v1.1.0) | no (stress sim) |
 | Fixes from /code-review of v1.1.0 (homing keeps the run, grid edge, SLAM frame on resume) | bugs (not shipped) | no |
+| Growing map: grid moves along near its edge (no 10 m limit) | nav-maps (not shipped) | no |
+| Saved floor map (fixed walls, floor, driven floor) beside the runs, laid on a new run lined up by the dock | nav-maps (not shipped) | no |
+| Nav2 on the PC (`pc/slam.sh` starts it with SLAM): search goals + the return's last crumb go to Nav2, own driving when it is missing / fails | nav-maps (not shipped) | no (fake action server only) |
+
+## Design: nav-maps (2026-12-04)
+
+- **Growing map**: `Map.recenter` shifts every layer when the robot is within `EDGE` (2 m) of the grid's edge; SIZE stays
+  200 (Pi CPU). Odom points need nothing; homing's kept `seen` follows via `map.off`. The edge stop stays as a backstop.
+- **Floor map**: `floor.npz` beside the runs (`runs.save_floor`, written with each run save when the dock pose is known):
+  `static`, `free`, `visited` + grid origin + dock pose. A new run, once per server start, lays it on the live map with
+  `Map.add_floor` (lined up by the dock; needs the dock pose or the robot on the dock). Stale walls clear like any
+  static wall (CLEAR_SCANS looks through). Delete `floor.npz` to forget it.
+- **Nav2**: PC container runs `navigation_launch.py` (no AMCL / map server: SLAM gives map->odom), TwistStamped on
+  `/cmd_vel`. `Bot.nav2_go` sends the search goal / the return's last crumb as NavigateToPose in SLAM's map frame
+  (`compose(slam_c0, goal)`); any own `drive()` cancels it (STOP, bump back-off, look-around, drive page). Not used
+  without nav2_msgs on the robot, without SLAM, or for NAV2_OFF s after a failed / refused goal. Look-arounds, beacon
+  homing, docking and follow stay ours.
 
 ## Next steps
 

@@ -136,7 +136,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
   <span id="dk" class="badge">dock: ?</span>
   <span class="batwrap" tabindex="0" aria-label="battery details"><span id="bat" class="badge">battery: ?</span>
     <div class="batpop" id="batpop">waiting for the base...</div></span>
-  <span id="slam" class="badge" title="SLAM on the PC (pc/slam.sh) corrects the odometry drift; off = the robot's own odometry">SLAM</span><button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
+  <span id="slam" class="badge" title="SLAM on the PC (pc/slam.sh) corrects the odometry drift; off = the robot's own odometry">SLAM</span><button id="pcstart" class="badge wake" hidden title="Asks the PC to start SLAM + Nav2: a question pops up on its screen (pc/helper.sh install, once, on the PC)">Start on PC</button><button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
   <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
 </header>
 
@@ -324,6 +324,7 @@ get('/api/classes').then(r => r.json()).then(cs => {
   $('nncls').innerHTML = cs.map(([k, n]) => `<option value="${k}"${n === 'sports ball' ? ' selected' : ''}>${n}</option>`).join('');
 }).catch(() => {});
 $('wake').onclick = () => api('wake');
+$('pcstart').onclick = () => api('pcstart');
 
 // pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
 // One JPEG at a time per view: the next is asked for only when the last arrived, so a slow link never piles up
@@ -591,6 +592,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   batPop(i);
   $('wake').hidden = !i.standby;
+  $('pcstart').hidden = !!i.slam;
   $('slam').textContent = i.slam ? 'SLAM: PC' : 'SLAM: off'; $('slam').style.background = i.slam ? '#1b5e20' : '#333';
   last = i;
   btn('dockbtn', i.docked ? 'Undock' : 'Dock', i.docked == null || i.searching || i.returning);

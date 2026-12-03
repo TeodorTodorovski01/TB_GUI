@@ -61,3 +61,52 @@ f2.docked, f2.get_logger = True, f.get_logger
 f2.load_floor(tempfile.mkdtemp())
 assert f2.floor_done  # no saved map yet: fine, nothing to load
 print('floor map: skipped without a dock / without a file ok')
+
+# 4. Nav2 hand-off with a fake action client: goal in SLAM's map frame, arrive, fail -> drive itself, our command cancels
+NS = types.SimpleNamespace
+mk = lambda: NS(header=NS(frame_id='', stamp=None), pose=NS(position=NS(x=0.0, y=0.0), orientation=NS(z=0.0, w=1.0)))
+server.NavigateToPose = NS(Goal=lambda: NS(pose=mk()))
+class Fut:
+    def __init__(s, v=None): s.v, s.cb = v, []
+    def add_done_callback(s, cb): s.cb.append(cb)
+    def result(s): return s.v
+    def fire(s, v): s.v = v; [cb(s) for cb in s.cb]
+sent = []
+class Client:
+    def server_is_ready(s): return True
+    def send_goal_async(s, g): f = Fut(); sent.append((g, f)); return f
+class Handle:
+    def __init__(s, ok=True): s.accepted, s.res, s.cancelled = ok, Fut(), False
+    def get_result_async(s): return s.res
+    def cancel_goal_async(s): s.cancelled = True
+n = NS(nav2=Client(), slam_on=True, slam_c0=(1.0, 0.0, math.pi / 2), pose=(0.0, 0.0, 0.0), moving=True, rev_from=None,
+       get_clock=lambda: NS(now=lambda: NS(to_msg=lambda: None)), get_logger=lambda: NS(warn=lambda m: None),
+       nav2_goal=None, nav2_state=None, nav2_h=None, nav2_k=0, nav2_off=0.0, pub=NS(publish=lambda m: None), status='')
+for k in ('nav2_go', '_nav2_sent', '_nav2_done', 'nav2_cancel', 'drive'):
+    setattr(n, k, types.MethodType(getattr(server.Bot, k), n))
+assert n.nav2_go(2.0, 0.0, 0.0) == 'moving' and len(sent) == 1 and not n.moving
+p = sent[0][0].pose.pose
+assert sent[0][0].pose.header.frame_id == 'map' and abs(p.position.x - 1.0) < 1e-9 and abs(p.position.y - 2.0) < 1e-9
+assert n.nav2_go(2.1, 0.0, 0.1) == 'moving' and len(sent) == 1  # same goal (within 0.3 m): not re-sent
+h = Handle(); sent[0][1].fire(h)
+h.res.fire(NS(status=server.GoalStatus.STATUS_SUCCEEDED))
+assert n.nav2_go(2.0, 0.0, 0.2) == 'arrived'
+print('Nav2: goal in the map frame, arrived ok')
+# goal replaced before Nav2 accepted the old one: the old one is cancelled when it comes, the new one stays
+n.nav2_go(5.0, 5.0, 1.0); n.nav2_go(-5.0, 0.0, 1.1)
+old, new = Handle(), Handle()
+sent[-2][1].fire(old); sent[-1][1].fire(new)
+assert old.cancelled and not new.cancelled and n.nav2_h is new and n.nav2_state == 'moving'
+# our own command (bump back-off, STOP, look-around) takes the wheel back
+n.drive(-0.05, 0.0)
+assert new.cancelled and n.nav2_goal is None
+print('Nav2: stale goal cancelled, own command cancels ok')
+# Nav2 fails a goal: drives itself for NAV2_OFF s, then tries Nav2 again
+n.nav2_go(3.0, 0.0, 2.0); h = Handle(); sent[-1][1].fire(h); h.res.fire(NS(status=server.GoalStatus.STATUS_ABORTED))
+assert n.nav2_go(3.0, 0.0, 2.1) is None and n.nav2_go(3.0, 0.0, 2.0 + server.NAV2_OFF - 1) is None
+assert n.nav2_go(3.0, 0.0, 2.0 + server.NAV2_OFF + 1) == 'moving'
+Handle(ok=False) and sent[-1][1].fire(Handle(ok=False))  # refused
+assert n.nav2_go(3.0, 0.0, 40.0) is None
+n.slam_on, n.nav2_off = False, 0.0
+assert n.nav2_go(3.0, 0.0, 99.0) is None  # no SLAM from the PC: drives itself
+print('Nav2: failed / refused / no SLAM -> drives itself ok')

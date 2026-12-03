@@ -21,6 +21,10 @@ import explore
 import nn
 import runs
 from action_msgs.msg import GoalStatus
+try:  # Nav2 on the PC (pc/slam.sh): only its message package is needed here; without it the robot drives itself
+    from nav2_msgs.action import NavigateToPose
+except ImportError:
+    NavigateToPose = None
 try:  # OAK-D on-camera detections (setup_oakd_nn.sh); without vision_msgs NN mode just stays on the CPU
     from vision_msgs.msg import Detection2DArray
 except ImportError:
@@ -76,6 +80,7 @@ RUN_SAVE = 10.0          # s between run saves while searching / returning (also
 RESUME_GAP = 0.18 * RUN_SAVE + 1.0  # m: after a crash the robot may be this far from the last save (search speed x gap)
 FOLLOW_DIST, FOLLOW_V, FOLLOW_LOST = 1.0, 0.3, 10.0  # follow person: keep 1 m, at most 0.3 m/s, give up after 10 s
 PERSON = 1               # nn.LABELS id of 'person'
+NAV2_OFF = 30.0          # s: Nav2 failed or refused a goal -> the robot drives itself for this long
 SLAM_GAP = 3.0           # s without a correction from the PC: SLAM counts as off (robot on its own odometry)
 RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
 LINK_PAUSE, LINK_HOME = 2.0, 10.0  # s without the page polling: pause the search, then go home and dock
@@ -116,6 +121,8 @@ class Bot(Node):
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.undock_c = ActionClient(self, Undock, '/undock')
         self.dock_c = ActionClient(self, Dock, '/dock')
+        self.nav2 = NavigateToPose and ActionClient(self, NavigateToPose, '/navigate_to_pose')
+        self.nav2_goal, self.nav2_state, self.nav2_h, self.nav2_k, self.nav2_off = None, None, None, 0, 0.0
         self.last, self.moving = 0.0, False
         self.rev_from, self.drive_seen = None, 0.0  # where reversing started; last poll from an open drive page
         self.img_t = self.view_seen = 0.0  # last frame used; last time someone fetched the camera view
@@ -154,6 +161,7 @@ class Bot(Node):
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
         self.homing, self.kroute, self.kplan_t = False, None, 0.0  # return: homing on the beacon; route_known
+        self.pc_req = 0.0  # time.time() the page asked the PC to start SLAM + Nav2 (pc/helper.py polls /api/info)
         self.floor_done = False  # saved floor map laid onto the live map (once per server start: load_floor)
         self.kept = None  # (map.seen, spots, map.off) of the run while homing cleared them (seek_home)
         self.following, self.follow_box, self.follow_seen, self.follow_t0 = False, None, 0.0, 0.0  # follow person
@@ -1029,6 +1037,13 @@ class Bot(Node):
                 self.prog = (now, self.pose[:2])
             elif now - self.prog[0] > 40:
                 return self.seek_home('no way home found for 40 s - looking for the dock beacon instead')
+            r = self.nav2_go(*self.crumbs[0], now)
+            if r == 'arrived':
+                self.crumbs, self.route = [], []
+                return
+            if r:
+                self.status = f'returning with Nav2: {math.dist((x, y), self.crumbs[0]):.1f} m to go'
+                return
             if self.kroute:
                 while len(self.kroute) > 1 and math.dist(self.kroute[0], (x, y)) < 0.3:
                     self.kroute.pop(0)
@@ -1430,7 +1445,11 @@ class Bot(Node):
                 return
         while len(self.path) > 1 and math.hypot(self.path[0][0] - x, self.path[0][1] - y) < 0.3:
             self.path.pop(0)
-        r = self.go_to(*self.path[0], SEARCH_V, 0.25)
+        r = self.nav2_go(*self.path[-1], now)
+        if r is None:
+            r = self.go_to(*self.path[0], SEARCH_V, 0.25)
+        elif r == 'arrived':
+            self.path = self.path[-1:]
         if r == 'arrived':
             self.path.pop(0)
             if not self.path:  # there: look around (the spot was picked for what it can see)
@@ -1444,7 +1463,7 @@ class Bot(Node):
                 self.reroute(now, 'blocked')
         else:
             self.blocked = None
-            self.status = f'searching: driving ({len(self.path)} waypoints left)'
+            self.status = 'searching: driving with Nav2' if self.nav2_goal else f'searching: driving ({len(self.path)} waypoints left)'
 
     def reroute(self, now, why):
         """New route to the same goal. Unreachable, or the 3rd re-route for this goal: ban it, plan another.
@@ -1462,7 +1481,10 @@ class Bot(Node):
 
     def drive(self, x, z, free_reverse=False):
         """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has
-        driven forward since, or free_reverse (manual driving with the drive page open)."""
+        driven forward since, or free_reverse (manual driving with the drive page open). Our own command (STOP, a bump,
+        a look-around, the drive page) takes the wheel back from Nav2."""
+        if self.nav2_goal is not None:
+            self.nav2_cancel()
         if x > 0:
             self.rev_from = None
         elif x < 0 and self.pose:
@@ -1475,6 +1497,53 @@ class Bot(Node):
         m.twist.linear.x, m.twist.angular.z = x, z
         self.pub.publish(m)
         self.last, self.moving = time.monotonic(), (x != 0 or z != 0)
+
+    def nav2_go(self, gx, gy, now):
+        """Drive to (gx, gy) with Nav2 on the PC: its planner + controller on the SLAM map. None = not here (no PC /
+        SLAM / nav2_msgs, or it failed in the last NAV2_OFF s): the caller drives itself, as without the PC.
+        Else 'moving' / 'arrived'. Only goals go to Nav2; look-arounds, homing, docking and follow stay ours."""
+        if self.nav2 is None or not self.slam_on or now < self.nav2_off or not self.nav2.server_is_ready():
+            return None
+        if self.nav2_state == 'failed':
+            self.get_logger().warn(f'Nav2 failed a goal - driving myself for {NAV2_OFF:.0f} s')
+            self.nav2_cancel()
+            self.nav2_off = now + NAV2_OFF
+            return None
+        if self.nav2_state == 'arrived' and self.nav2_goal and math.dist(self.nav2_goal, (gx, gy)) <= 0.3:
+            return 'arrived'
+        if self.nav2_goal is None or math.dist(self.nav2_goal, (gx, gy)) > 0.3:
+            self.nav2_cancel()
+            x, y, yaw = self.pose
+            # our pose is C0^-1 * (SLAM map pose): Nav2 wants the goal in SLAM's map frame
+            mx, my, myaw = compose(self.slam_c0, (gx, gy, math.atan2(gy - y, gx - x)))
+            g = NavigateToPose.Goal()
+            g.pose.header.frame_id = 'map'
+            g.pose.header.stamp = self.get_clock().now().to_msg()
+            g.pose.pose.position.x, g.pose.pose.position.y = mx, my
+            g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(myaw / 2), math.cos(myaw / 2)
+            self.nav2_goal, self.nav2_state, k = (gx, gy), 'moving', self.nav2_k
+            self.moving = False  # Nav2 drives now: the watchdog must not stop it (that would cancel the goal)
+            self.nav2.send_goal_async(g).add_done_callback(lambda f: self._nav2_sent(f, k))
+        return 'moving'
+
+    def _nav2_sent(self, f, k):
+        h = f.result()
+        if k != self.nav2_k:  # replaced or cancelled while it was on the way
+            return h.accepted and h.cancel_goal_async()
+        if not h.accepted:
+            self.nav2_state = 'failed'
+            return
+        self.nav2_h = h
+        h.get_result_async().add_done_callback(lambda r: self._nav2_done(r, k))
+
+    def _nav2_done(self, r, k):
+        if k == self.nav2_k:
+            self.nav2_state, self.nav2_h = ('arrived' if r.result().status == GoalStatus.STATUS_SUCCEEDED else 'failed'), None
+
+    def nav2_cancel(self):
+        if self.nav2_h is not None:
+            self.nav2_h.cancel_goal_async()
+        self.nav2_goal, self.nav2_state, self.nav2_h, self.nav2_k = None, None, None, self.nav2_k + 1
 
     def watchdog(self):
         if self.moving and time.monotonic() - self.last > 0.4:
@@ -1682,7 +1751,7 @@ class H(BaseHTTPRequestHandler):
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
                                                'bat': bot.battery_health(), 'version': VERSION, 'lidar_hz': round(bot.lidar_hz, 1),
                                                'lidar_on': time.monotonic() - bot.scan_t < 0.5,
-                                               'slam': bot.slam_on}), 'application/json')
+                                               'slam': bot.slam_on, 'pc_req': bot.pc_req if time.time() - bot.pc_req < 60 else 0}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz
@@ -1753,6 +1822,9 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'no odometry yet')
             bot.start_search(new=q.get('new') == ['1'])  # ?new=1: don't carry on with the open run
             return self.reply(200, bot.status)
+        if u.path == '/api/pcstart':  # Start on PC: pc/helper.py on the PC sees pc_req in /api/info and asks its user
+            bot.pc_req = time.time()
+            return self.reply(200, 'asked the PC - answer the question on its screen (pc/helper.sh install, once, on the PC)')
         if u.path == '/api/follow':  # follow person (neural net on the camera chip, else the CPU)
             if bot.docked:
                 return self.reply(409, 'undock first')
