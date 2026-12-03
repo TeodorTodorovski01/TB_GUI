@@ -28,6 +28,10 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 
 ## Open bugs / risks
 
+- Robot: logind RemoveIPC wipes `/dev/shm/tb_runs` (RAM runs) when the last ubuntu login ends; runs.root() now re-creates
+  it at once, but RAM runs are lost then. Use the USB stick, or `sudo loginctl enable-linger ubuntu`.
+- `deploy.sh` restart needs sudo with a password: add a NOPASSWD rule for `systemctl restart/kill tb4web`.
+
 - Crash at search spot 3-4: fix untested on the robot.
 - `IR_A` = 10.9 is a guess: calibrate with a ruler (wall at 5 / 10 / 20 cm).
 - Camera distance assumes a level camera and a target on the floor.

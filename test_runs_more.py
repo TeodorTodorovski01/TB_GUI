@@ -69,4 +69,11 @@ print(f'moved walls: {len(got)} cells, {d(got, want):.0%} on the frame-B walls; 
 assert d(got, want) > 0.97 and d(want, got) > 0.9
 print('re-anchor ok')
 import sys; sys.stdout.flush()
+# /dev/shm/tb_runs wiped (logind RemoveIPC at logout) while root() is cached: re-created at once, no listdir error
+import shutil
+b0, _ = runs.root()
+shutil.rmtree(b0)
+b1, _ = runs.root()
+assert os.path.isdir(b1) and runs.latest(b1) is None
+print('wiped runs folder ok'); sys.stdout.flush()
 os._exit(0)  # skip rclpy teardown

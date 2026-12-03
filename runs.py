@@ -29,7 +29,8 @@ def root(ram=False):
         os.makedirs(RAM, exist_ok=True)
         return RAM, 'RAM'
     with _root_lock:
-        if _root[1] != (USB, RAM) or time.monotonic() - _root[0] > ROOT_CHECK:
+        # folder gone (logind RemoveIPC wipes the user's /dev/shm when their last login session ends): re-probe now
+        if _root[1] != (USB, RAM) or time.monotonic() - _root[0] > ROOT_CHECK or not os.path.isdir(_root[2][0]):
             _root = (time.monotonic(), (USB, RAM), _probe())
         return _root[2]
 
