@@ -133,7 +133,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
   <span id="dk" class="badge">dock: ?</span>
   <span class="batwrap" tabindex="0" aria-label="battery details"><span id="bat" class="badge">battery: ?</span>
     <div class="batpop" id="batpop">waiting for the base...</div></span>
-  <button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
+  <span id="slam" class="badge" title="SLAM on the PC (pc/slam.sh) corrects the odometry drift; off = the robot's own odometry">SLAM</span><button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
   <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
 </header>
 
@@ -577,6 +577,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   batPop(i);
   $('wake').hidden = !i.standby;
+  $('slam').textContent = i.slam ? 'SLAM: PC' : 'SLAM: off'; $('slam').style.background = i.slam ? '#1b5e20' : '#333';
   last = i;
   btn('dockbtn', i.docked ? 'Undock' : 'Dock', i.docked == null || i.searching || i.returning);
   btn('sleep', i.standby ? '\u2600 Wake' : '\u263e Sleep', !i.standby && (i.searching || i.returning));

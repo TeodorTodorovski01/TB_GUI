@@ -1,0 +1,19 @@
+# slam_toolbox on the PC for the TurtleBot 4 (online async mapping). Frames / topics as the robot publishes them.
+slam_toolbox:
+  ros__parameters:
+    mode: mapping
+    base_frame: base_link
+    odom_frame: odom
+    map_frame: map
+    scan_topic: /scan
+    resolution: 0.05
+    max_laser_range: 8.0            # RPLIDAR A1 is reliable to ~8-12 m indoors
+    minimum_travel_distance: 0.2    # m / rad between scans it matches: often enough for a 0.2 m/s robot
+    minimum_travel_heading: 0.3
+    transform_publish_period: 0.05
+    map_update_interval: 2.0
+    transform_timeout: 0.3          # Wi-Fi: tf from the robot can arrive late
+    tf_buffer_duration: 30.0
+    use_scan_matching: true
+    do_loop_closing: true
+    throttle_scans: 1

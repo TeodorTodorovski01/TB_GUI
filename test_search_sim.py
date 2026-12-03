@@ -191,7 +191,7 @@ print('battery health ok')
 calls = []
 cl = lambda name: types.SimpleNamespace(service_is_ready=lambda: True, srv_name=name, call_async=lambda r: calls.append(name))
 server.cpu_governor = lambda g: calls.append(g)
-pb = types.SimpleNamespace(asleep=False, check_runs=lambda: None, run=None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
+pb = types.SimpleNamespace(asleep=False, scan_t=math.inf, motor_t=0.0, check_runs=lambda: None, run=None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
                            frame='f', scan='s', status='', lidar_c={False: cl('stop'), True: cl('start')},
                            create_subscription=lambda *a: 'sub', destroy_subscription=lambda s: calls.append('unsub'),
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None), on_image=None)
@@ -222,6 +222,11 @@ pb.asleep = True; pb.power_step(); assert pb.standby
 pb.power_step(); assert pb.standby  # stays asleep although undocked
 pb.wake(); pb.power_step(); assert not pb.standby and not pb.asleep
 print('sleep ok')
+pb.scan_t, pb.motor_t, n = clock[0] - 10.0, 0.0, len(calls)  # awake, but no scans for 10 s: LiDAR motor restarted
+pb.power_step(); assert calls[n:] == ['start'], calls[n:]
+pb.power_step(); assert len(calls) == n + 1, 'not again within 10 s'
+pb.scan_t = math.inf
+print('silent LiDAR restarted ok')
 # --- Find dock: the same search, target = the dock's IR beam (fake receiver like .ci/demo_robot.py); start out of range
 O = server.IrOpcode
 DOCK = (-1.95, 1.45)  # front face, beam toward +x, above the half wall (y 0.9)
@@ -296,3 +301,20 @@ bot.pose = (0.0, 0.0, -1.5)  # dock far to the left, out of view: wedge at the l
 img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img)
 assert img[-2, 5].any() and not img[-2, 245].any()
 print('beacon band ok')
+# SLAM correction from the PC: no jump when it starts, applied while it runs, kept when the PC goes, no jump on return
+def slam_msg(x, y, th):
+    return types.SimpleNamespace(pose=types.SimpleNamespace(position=types.SimpleNamespace(x=x, y=y),
+                                 orientation=types.SimpleNamespace(x=0.0, y=0.0, z=math.sin(th / 2), w=math.cos(th / 2))))
+
+
+near = lambda a, b: all(abs(p - q) < 1e-6 for p, q in zip(a, b))
+assert near(server.compose(server.inverse((1.0, 2.0, 0.7)), (1.0, 2.0, 0.7)), (0, 0, 0))
+sb = types.SimpleNamespace(slam_r=(0.0, 0.0, 0.0), slam_c0=(0.0, 0.0, 0.0), slam_t=-1e9,
+                           get_logger=lambda: types.SimpleNamespace(info=lambda m: None))
+sb.on_slam = types.MethodType(server.Bot.on_slam, sb)
+sb.on_slam(slam_msg(5.0, 3.0, 1.0)); assert near(sb.slam_r, (0, 0, 0)), 'SLAM starts: pose stays put'
+clock[0] += 0.2; sb.on_slam(slam_msg(5.0, 3.0, 1.1)); assert abs(sb.slam_r[2] - 0.1) < 1e-6, 'drift correction applied'
+kept = sb.slam_r
+clock[0] += 60.0; sb.on_slam(slam_msg(-2.0, 1.0, 0.3)); assert near(sb.slam_r, kept), 'PC back with a new map: no jump'
+clock[0] += 0.2; sb.on_slam(slam_msg(-2.0, 1.0, 0.35)); assert abs(sb.slam_r[2] - (kept[2] + 0.05)) < 1e-6
+print('slam correction ok')

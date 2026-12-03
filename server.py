@@ -9,7 +9,7 @@ from rclpy.node import Node
 from rclpy.action import ActionClient
 from rclpy.qos import qos_profile_sensor_data
 from cv_bridge import CvBridge
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import TwistStamped, PoseStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
@@ -64,6 +64,7 @@ STANDBY_AFTER = 60.0     # s: on the dock it sleeps (standby: LiDAR motor off, c
                          # docks, and again this long after the last thing done on the page (Wake, Calibrate, ...)
 RUN_SAVE = 10.0          # s between run saves while searching / returning (also at every look-around spot and stop)
 RESUME_GAP = 0.18 * RUN_SAVE + 1.0  # m: after a crash the robot may be this far from the last save (search speed x gap)
+SLAM_GAP = 3.0           # s without a correction from the PC: SLAM counts as off (robot on its own odometry)
 RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
 LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
@@ -139,6 +140,9 @@ class Bot(Node):
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
+        self.slam_r, self.slam_c0, self.slam_t = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1e9  # SLAM correction (on_slam)
+        self.create_subscription(PoseStamped, '/slam/map_odom', self.on_slam, 1)
+        self.motor_t = 0.0  # last time power_step restarted a silent LiDAR
         self.scan_t, self.lidar_hz = 0.0, 7.0  # last scan; LiDAR turns per second (RPLIDAR ~7 until measured)
         self.sbox = []  # calibration box of each shot (centre x, y, size; fractions): the user can move it per shot
         # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
@@ -246,6 +250,13 @@ class Bot(Node):
         """Standby on the dock: right after docking (on_dock), else STANDBY_AFTER after the last page action; awake
         whenever it is off the dock (e.g. undocked from the Create3's button) or something was done on the page."""
         self.check_runs()
+        now = time.monotonic()
+        if not self.standby and now - self.scan_t > 5.0 and now - self.motor_t > 10.0:
+            # awake but no scans: motor left stopped (server restarted during standby, LiDAR driver restarted)
+            self.motor_t = now
+            if self.lidar_c[True].service_is_ready():
+                self.lidar_c[True].call_async(Empty.Request())
+                self.get_logger().warn('no LiDAR scans while awake - starting its motor')
         idle = self.asleep or (self.docked is True and not (self.searching or self.returning)
                                and time.monotonic() - self.active_t > STANDBY_AFTER)
         if idle and not self.standby:
@@ -463,9 +474,24 @@ class Bot(Node):
             return
         self.camnn = (time.monotonic(), m)
 
+    def on_slam(self, m):
+        """map -> odom from slam_toolbox on the PC (pc/slam.sh). The pose used everywhere is R * odom with
+        R = C0^-1 * C: the change since SLAM came (back) - no jump when it starts, when the PC returns with a new map,
+        or when it goes away (R is kept, odometry carries on: the robot's own navigation as without the PC)."""
+        p, q = m.pose.position, m.pose.orientation
+        c, now = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))), time.monotonic()
+        if now - self.slam_t > SLAM_GAP:  # first message, or back after a gap: re-anchor so the pose stays put
+            self.slam_c0 = compose(c, inverse(self.slam_r))
+            self.get_logger().info('SLAM from the PC: on')
+        self.slam_r, self.slam_t = compose(inverse(self.slam_c0), c), now
+
+    @property
+    def slam_on(self):
+        return time.monotonic() - self.slam_t < SLAM_GAP
+
     def on_odom(self, m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
-        self.pose = (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+        self.pose = compose(self.slam_r, (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))))
         self.pose_t = time.monotonic()
         if self.dock_wait:
             self.set_dock(self.pose)
@@ -1211,6 +1237,17 @@ class Bot(Node):
 bot = None
 
 
+def compose(a, b):
+    """2D poses (x, y, yaw): a then b (b given in a's frame)."""
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], math.atan2(math.sin(a[2] + b[2]), math.cos(a[2] + b[2]))
+
+
+def inverse(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return -c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2]
+
+
 def box_q(q):
     """Calibration box from ?bx=&by=&bs= (centre x, y and size, fractions of the picture), kept inside the picture."""
     try:
@@ -1392,7 +1429,8 @@ class H(BaseHTTPRequestHandler):
                                                'searching': bot.searching, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
                                                'bat': bot.battery_health(), 'version': VERSION, 'lidar_hz': round(bot.lidar_hz, 1),
-                                               'lidar_on': time.monotonic() - bot.scan_t < 0.5}), 'application/json')
+                                               'lidar_on': time.monotonic() - bot.scan_t < 0.5,
+                                               'slam': bot.slam_on}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz
