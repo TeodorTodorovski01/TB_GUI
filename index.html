@@ -150,7 +150,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
 <section id="dmapcol">
     <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot near the bottom facing up"><svg id="hud" aria-hidden="true"></svg>
       <div id="zoom"></div></div>
-    <div class="row drow"><button data-for="undock">Undock</button><button data-for="dock">Dock</button>
+    <div class="row drow"><button data-for="undock">Undock</button><button data-for="dock">Dock</button><button data-for="sleep">&#9790; Sleep</button>
       <button data-for="home">&#8962; Return to dock</button><button data-for="seek">Find dock (IR)</button>
       <button data-for="clearmap">Clear map</button></div>
     <p class="dnote">Drive with the keyboard: hold <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = STOP,
@@ -184,7 +184,8 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
     </div>
     <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
       <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
-    <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button></div>
+    <div class="row"><button id="undock">Undock</button><button id="dock">Dock</button>
+      <button id="sleep" title="Standby where it stands, as on the dock: LiDAR off, camera not used. Wake, or any drive, wakes it">&#9790; Sleep</button></div>
     <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button>
       <button id="seek" title="Search the room for the dock's IR beacon (like Search, no camera needed), drive to it and dock.
 The camera picture gets a dark blue band at the bottom while the beacon is heard.">Find dock (IR)</button></div>
@@ -302,6 +303,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => { if (e.key === held) { held = null; unlight(); halt(); } });
 $('undock').onclick = () => api('undock');
+$('sleep').onclick = () => api('sleep');
 $('dock').onclick = () => api('dock');
 $('home').onclick = () => api('home');
 $('seek').onclick = () => api('seek');
@@ -573,6 +575,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('dock').disabled = i.docked === true;
   $('wake').hidden = !i.standby;
   $('undock').disabled = i.docked === false;
+  $('sleep').disabled = i.standby || i.searching || i.returning;
   $('home').disabled = i.docked !== false || !i.crumbs || i.returning;
   $('home').textContent = i.returning ? 'Returning... (STOP to cancel)' : `\u2302 Return to dock (${i.crumbs} crumbs)`;
   $('ver').textContent = i.version || '';

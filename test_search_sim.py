@@ -191,7 +191,7 @@ print('battery health ok')
 calls = []
 cl = lambda name: types.SimpleNamespace(service_is_ready=lambda: True, srv_name=name, call_async=lambda r: calls.append(name))
 server.cpu_governor = lambda g: calls.append(g)
-pb = types.SimpleNamespace(check_runs=lambda: None, run=None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
+pb = types.SimpleNamespace(asleep=False, check_runs=lambda: None, run=None, docked=True, searching=False, returning=False, standby=False, active_t=0.0, img_sub='sub', odom_sub='sub', on_odom=None,
                            frame='f', scan='s', status='', lidar_c={False: cl('stop'), True: cl('start')},
                            create_subscription=lambda *a: 'sub', destroy_subscription=lambda s: calls.append('unsub'),
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None), on_image=None)
@@ -216,6 +216,12 @@ pb.trail, pb.route, pb.pose = None, None, (0.0, 0.0, 0.0)
 server.Bot.on_dock(pb, types.SimpleNamespace(is_docked=True, dock_visible=False))
 pb.power_step(); assert pb.standby
 print('standby ok')
+pb.docked, pb.active_t = False, clock[0]  # Sleep button off the dock: standby at once, the next action wakes it
+pb.wake(); pb.power_step(); assert not pb.standby
+pb.asleep = True; pb.power_step(); assert pb.standby
+pb.power_step(); assert pb.standby  # stays asleep although undocked
+pb.wake(); pb.power_step(); assert not pb.standby and not pb.asleep
+print('sleep ok')
 # --- Find dock: the same search, target = the dock's IR beam (fake receiver like .ci/demo_robot.py); start out of range
 O = server.IrOpcode
 DOCK = (-1.95, 1.45)  # front face, beam toward +x, above the half wall (y 0.9)

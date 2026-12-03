@@ -137,6 +137,7 @@ class Bot(Node):
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
+        self.asleep = False  # Sleep button: standby off the dock until the next page action
         self.scan_t, self.lidar_hz = 0.0, 7.0  # last scan; LiDAR turns per second (RPLIDAR ~7 until measured)
         self.sbox = []  # calibration box of each shot (centre x, y, size; fractions): the user can move it per shot
         # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
@@ -244,7 +245,8 @@ class Bot(Node):
         """Standby on the dock: right after docking (on_dock), else STANDBY_AFTER after the last page action; awake
         whenever it is off the dock (e.g. undocked from the Create3's button) or something was done on the page."""
         self.check_runs()
-        idle = self.docked is True and not (self.searching or self.returning) and time.monotonic() - self.active_t > STANDBY_AFTER
+        idle = self.asleep or (self.docked is True and not (self.searching or self.returning)
+                               and time.monotonic() - self.active_t > STANDBY_AFTER)
         if idle and not self.standby:
             self.set_power(False)
         elif not idle and self.standby and self.docked is not True:
@@ -417,7 +419,7 @@ class Bot(Node):
 
     def wake(self):
         """Something was done on the page: stay awake for STANDBY_AFTER, and wake up now if in standby."""
-        self.active_t = time.monotonic()
+        self.active_t, self.asleep = time.monotonic(), False
         if self.standby:
             self.set_power(True)
 
@@ -1486,6 +1488,15 @@ class H(BaseHTTPRequestHandler):
             ok = bot.act(bot.undock_c, Undock.Goal()); return self.reply(200 if ok else 503, 'undocking...' if ok else 'undock not available')
         if u.path == '/api/dock':
             ok = bot.act(bot.dock_c, Dock.Goal()); return self.reply(200 if ok else 503, 'docking...' if ok else 'dock not available')
+        if u.path == '/api/sleep':  # standby where it stands, as on the dock; any page action (or Wake) wakes it
+            if bot.searching or bot.returning:
+                return self.reply(409, 'stop the search first')
+            bot.drive(0.0, 0.0)
+            bot.asleep = True
+            if not bot.standby:
+                bot.set_power(False)
+            bot.status = 'asleep: LiDAR off, camera not used - press Wake, or drive'
+            return self.reply(200, bot.status)
         self.reply(404, 'not found')
 
 if __name__ == '__main__':  # importable for tests
