@@ -78,6 +78,9 @@ BUMPER = 0.171           # m, Create3 centre to bumper
 HALF_W = 0.17 + 0.05     # m, half the corridor the robot needs to drive through (Create3 radius + 5 cm)
 NEED = 0.35              # m free (from the bumper) for the local steering to call a direction open
 SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
+LOOK_STEP, LOOK_HOLD = HFOV / 2, 1.0  # look-around: turn half a camera frame, then hold still this long (s)
+# shortcut: the hold lets the OAK-D autofocus settle on near and far things and the detector get sharp frames;
+# a real focus sweep (depthai manual focus near -> far) only if far targets still come out blurred
 # Create3 IR proximity sensors: bearing (rad, + = left) of each. They see low things the LiDAR (19 cm up) misses
 # and slow the robot before it touches anything, like a Roomba's light bumper. Value ~0 open, rises steeply close up.
 IR_DIR = {'side_left': 1.14, 'left': 0.66, 'front_left': 0.35, 'front_center_left': 0.05,
@@ -132,6 +135,7 @@ class Bot(Node):
         self.ir, self.ir_sub, self.hz, self._gaps = {}, None, (0.0, []), (None, [])
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
+        self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.sbox = []  # calibration box of each shot (centre x, y, size; fractions): the user can move it per shot
         # Only the ROS thread (rclpy.spin) touches rclpy and the robot state. Web requests hand their work over with
         # call(): rclpy is not thread-safe, and creating/destroying subscriptions or sending action goals from the web
@@ -964,7 +968,8 @@ class Bot(Node):
             if now < self.until:
                 return self.drive(-0.05, 0.0)
             self.mode = 'plan'
-        self.map.see(self.pose, HFOV)  # this frame's view counts as checked (seek: shortcut, beam ~ camera reach)
+        if self.mode != 'spin' or now < self.hold_until:  # turning frames are blurred: only still ones count
+            self.map.see(self.pose, HFOV)  # this frame's view counts as checked, 1 m (seek: shortcut, beam ~ camera reach)
         if self.seek:
             return self.seek_step(now)
         hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
@@ -1056,8 +1061,15 @@ class Bot(Node):
         if self.mode == 'spin':
             self.spun += abs(explore.angle_diff(yaw, self.last_yaw))
             self.last_yaw = yaw
-            if self.spun < 2 * math.pi:
-                self.status = 'searching: looking around'
+            if self.spun < 2 * math.pi:  # stop and look every half frame: each direction seen still, twice
+                k = int(self.spun / LOOK_STEP)
+                if k != self.stop_k:  # new step (or a new look-around: spun back to 0)
+                    self.stop_k, self.hold_until = k, now + LOOK_HOLD
+                n = math.ceil(2 * math.pi / LOOK_STEP)
+                if now < self.hold_until:
+                    self.status = f'searching: looking around ({k + 1}/{n}, holding still)'
+                    return self.drive(0.0, 0.0)
+                self.status = f'searching: looking around ({k + 1}/{n})'
                 return self.drive(0.0, 0.5 * self.turn)
             self.spots.append((x, y))
             self.mode = 'plan'

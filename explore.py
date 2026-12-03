@@ -61,7 +61,8 @@ class Map:
         occ = self.hits >= 2
         self.occ_n[~occ] = 0
         self.occ_n[occ & (self.occ_n == 0)] = self.n
-        self.static |= occ & (self.n - self.occ_n >= STATIC_SCANS)
+        # hit in this scan too: a person's cells hidden behind something stay occupied but are not seen - not furniture
+        self.static |= occ & hit & (self.n - self.occ_n >= STATIC_SCANS)
         clear = through & ~hit & self.static  # looked through a fixed thing without hitting it
         self.sclear[clear] = np.minimum(self.sclear[clear], 254) + 1
         self.sclear[hit] = 0
