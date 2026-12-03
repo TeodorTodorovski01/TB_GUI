@@ -21,6 +21,8 @@ LEG_PAD = 1           # and then and the bumper hits them, so they get a cell ex
                       # a chair's legs (~40 cm apart) close up, a table's long side (~1.3 m) stays open
 RECENT = 20           # scans (~2.5 s): a cell hit this recently still counts for driving, even if the last scans missed it
 DRIVEN_COST, NEW_COST = 1.0, 5.0  # return route: per cell it has driven / floor it only saw (route_known)
+FLOOR = ('static', 'free', 'visited')  # layers kept between runs (saved floor map): fixed walls, floor, driven floor
+EDGE = 20             # cells (2 m): the robot this close to the grid's edge -> the grid moves along (recenter)
 DONE_GAIN = 0.3       # m2: when no reachable spot shows more unchecked floor than this, the search is over
 
 
@@ -34,6 +36,7 @@ class Map:
         self.free = np.zeros((SIZE, SIZE), bool)  # LiDAR has seen through it: floor that exists
         self.seen = np.zeros((SIZE, SIZE), bool)  # the camera has looked at it (this search)
         self.origin = None  # odom (x, y) at the map centre
+        self.off = (0, 0)  # cells the grid has moved since it was made (recenter): (rows, cols)
         # two layers, like long/short-term costmaps: hits = what the LiDAR sees now (people walking by fade in ~2 s);
         # static = things that stayed put for STATIC_SCANS. Static cells are remembered when out of LiDAR range or
         # out of sight, and only cleared after CLEAR_SCANS clear looks through them (someone who stood still, left)
@@ -52,6 +55,9 @@ class Map:
         """pose = (x, y, yaw) in odom; scan angles are in the LiDAR frame, turned lidar_yaw from the robot."""
         x, y, th = pose
         c = self.cell(x, y)
+        if c is None or min(c[0], c[1], SIZE - 1 - c[0], SIZE - 1 - c[1]) < EDGE:
+            self.recenter(x, y)
+            c = self.cell(x, y)
         if c:
             self.visited[max(0, c[0] - 2):c[0] + 3, max(0, c[1] - 2):c[1] + 3] = True
         r = np.asarray(ranges, float)
@@ -87,6 +93,30 @@ class Map:
         m[i[inb], j[inb]] = True
         self.hits[m] = np.clip(self.hits[m].astype(int) + d, 0, CAP)
         return m
+
+    def recenter(self, x, y):
+        """Move the grid so (x, y) is in its middle: the map follows the robot past 10 m. What ends up more than
+        SIZE/2 behind is dropped; odom points (crumbs, spots, goals) don't change."""
+        di, dj = round((y - self.origin[1]) / RES), round((x - self.origin[0]) / RES)
+        for k, v in vars(self).items():
+            if isinstance(v, np.ndarray):
+                setattr(self, k, shift(v, di, dj, -10 ** 6 if k == 'hit_n' else 0))
+        self.origin = (self.origin[0] + dj * RES, self.origin[1] + di * RES)
+        self.off = (self.off[0] + di, self.off[1] + dj)
+        self._nav = (None, None)
+
+    def add_floor(self, arrays, origin, old, new):
+        """Lay a saved floor map onto this one: FLOOR layers of a grid centred at origin, made when the dock was at
+        pose old; the dock is at pose new now. Saved walls the LiDAR now sees through still clear (CLEAR_SCANS)."""
+        m = Map()
+        m.origin = self.origin  # treat it as this grid: the origins' difference goes into the dock pose instead
+        for k in FLOOR:
+            setattr(m, k, arrays[k].astype(bool))
+        dx, dy = origin[0] - self.origin[0], origin[1] - self.origin[1]
+        m.moved((old[0] - dx, old[1] - dy, old[2]), new)
+        for k in FLOOR:
+            setattr(self, k, getattr(self, k) | getattr(m, k))
+        self._nav = (None, None)
 
     def walls(self):
         return (self.hits >= 2) | self.static | self.bumps
@@ -442,6 +472,15 @@ class Map:
             cv2.putText(big, f'{math.dist(p, q) * 100:.0f} cm', ((a[0] + b[0]) // 2 + 4, (a[1] + b[1]) // 2 - 4),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 80, 255), 1)
         return big  # no robot drawn: the page puts the robot sticker (robot.svg) and the IR sensors on top
+
+
+def shift(v, di, dj, fill=0):
+    """Grid moved by (di, dj) cells: new[i, j] = old[i + di, j + dj], fill where nothing was."""
+    out = np.full_like(v, fill)
+    n = v.shape[0]
+    if abs(di) < n and abs(dj) < n:
+        out[max(0, -di):n - max(0, di), max(0, -dj):n - max(0, dj)] = v[max(0, di):n - max(0, -di), max(0, dj):n - max(0, -dj)]
+    return out
 
 
 def scan_points(ranges, angle_min, inc, lidar_yaw, lidar_x, max_r=8.0):

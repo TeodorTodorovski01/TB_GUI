@@ -21,6 +21,7 @@ assert not bot.map.seen.any() and bot.spots == [] and bot.homing  # homing explo
 bot.spots.append((1.5, 1.5))  # a homing look-around: not a search spot
 bot.save_run(); settle()
 st, ar = runs.load(bot.run)
+assert os.path.exists(os.path.join(os.path.dirname(bot.run), 'floor.npz'))  # saved floor map beside the runs
 assert ar['seen'][100, 105] and ar['seen'].sum() == 1 and [tuple(p) for p in st['spots']] == [(0.5, 0.0)], st['spots']
 bot.searching = False  # docked, charged: Search carries on with the live map
 bot.start_search()

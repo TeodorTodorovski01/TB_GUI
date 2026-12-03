@@ -154,7 +154,8 @@ class Bot(Node):
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
         self.homing, self.kroute, self.kplan_t = False, None, 0.0  # return: homing on the beacon; route_known
-        self.kept = None  # (map.seen, spots) of the run while homing cleared them (seek_home)
+        self.floor_done = False  # saved floor map laid onto the live map (once per server start: load_floor)
+        self.kept = None  # (map.seen, spots, map.off) of the run while homing cleared them (seek_home)
         self.following, self.follow_box, self.follow_seen, self.follow_t0 = False, None, 0.0, 0.0  # follow person
         self.slam_r, self.slam_c0, self.slam_t = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1e9  # SLAM correction (on_slam)
         self.create_subscription(PoseStamped, '/slam/map_odom', self.on_slam, 1)
@@ -297,7 +298,7 @@ class Bot(Node):
             return  # pressed again (double click, 2nd tab): keep going
         self.seek, self.homing = seek, False
         if self.kept is not None:  # homing is over: the run's own checked floor + look-arounds come back
-            self.map.seen[:], self.spots = self.kept[0], self.kept[1]
+            self.map.seen[:], self.spots = self.kept_seen(), self.kept[1]
             self.kept = None
         base, where = runs.root()
         last = runs.latest(base)
@@ -318,6 +319,7 @@ class Bot(Node):
         if msg is None:
             self.mode, self.spots = 'spin', []
             self.map.seen[:] = False  # new search: nothing checked yet
+            self.load_floor(base)
             meta = {'target': self.target_id(), 'mode': 'dock' if seek else self.det_mode, 'name': self.names.get(self.det_mode)}
             try:
                 self.run = runs.new(base, meta)
@@ -369,6 +371,24 @@ class Bot(Node):
         self.map, self.run = m, run
         return f'carrying on with {os.path.basename(run)} ({len(self.spots)} look-around spots done)'
 
+    def load_floor(self, base):
+        """New run: the last runs' floor map (fixed walls, floor, driven floor) onto the live map, once per server
+        start, lined up by the dock - the one fixed point both share. Needs the dock pose (or the robot on the dock)."""
+        at = self.dock_pose or (self.pose if self.docked else None)
+        if self.floor_done or not at:
+            return
+        self.floor_done = True
+        try:
+            meta, arrays = runs.load_floor(base)
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            return self.get_logger().warn(f'floor map: {e}')
+        if self.map.origin is None:
+            self.map.cell(at[0], at[1])
+        self.map.add_floor(arrays, meta['origin'], meta['dock'], at)
+        self.get_logger().info('floor map from the last runs loaded')
+
     def save_run(self, end=None):
         """Snapshot now (ROS thread), write in the background: a slow USB stick must not stall driving.
         end = (reason, found) closes the run."""
@@ -379,14 +399,17 @@ class Bot(Node):
               'slam_r': self.slam_r}
         arrays = {k: v.copy() for k, v in vars(self.map).items() if isinstance(v, np.ndarray)}
         if self.kept is not None:  # homing: save the run's checked floor + look-arounds, not the homing's
-            arrays['seen'], st['spots'] = self.kept[0].copy(), list(self.kept[1])
+            arrays['seen'], st['spots'] = self.kept_seen(), list(self.kept[1])
         self.save_seq += 1
+        floor = self.dock_pose and (self.map.origin, self.dock_pose, {k: arrays[k] for k in explore.FLOOR})
         seq, run, line = self.save_seq, self.run, f'saved: {self.run_kind}' + (f', END: {end[0]}' if end else '') + f' | battery {self.battery} % | ' + runs.health()
 
         def write():
             try:
                 runs.save(run, st, arrays, seq)
                 runs.log(run, line)
+                if floor:
+                    runs.save_floor(os.path.dirname(run), *floor)
             except Exception as e:
                 self.get_logger().error(f'run save {run}: {e}')
         threading.Thread(target=write, name='run-save', daemon=True).start()
@@ -971,11 +994,16 @@ class Bot(Node):
         self.ck = k
         self.route = self.crumbs[k::-1]
 
+    def kept_seen(self):
+        """The run's checked floor kept while homing, on the grid as it is now (it may have moved along: recenter)."""
+        (i0, j0), (i1, j1) = self.kept[2], self.map.off
+        return explore.shift(self.kept[0], i1 - i0, j1 - j0)
+
     def seek_home(self, msg):
         """Return ends with Find dock: the dock's IR beacon (or the Create3 seeing the dock) is where the dock really
         is - odometry drift can't move it. Same run; the floor counts as unchecked again so it can explore for the beam."""
         if self.kept is None:  # the run's checked floor + look-arounds: saved instead, back when the search carries on
-            self.kept = (self.map.seen.copy(), list(self.spots))
+            self.kept = (self.map.seen.copy(), list(self.spots), self.map.off)
         self.returning, self.searching, self.seek, self.homing = False, True, True, True  # homing: part of a return
         self.mode, self.path, self.goal, self.bans, self.spots = 'plan', [], None, {}, []
         self.seek_t, self.deaf_until, self.replan_t, self.prog = time.monotonic(), 0.0, 0.0, (time.monotonic(), self.pose[:2])

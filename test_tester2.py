@@ -144,7 +144,7 @@ print('bad input 400 ok')
 # Search clicked 3x at once (double click + 2nd tab): one run
 ts = [threading.Thread(target=lambda: get(conn(), '/api/search')) for _ in range(3)]
 [t.start() for t in ts]; [t.join() for t in ts]; settle()
-assert sorted(os.listdir(runs.RAM)) == ['run_001'] and bot.searching, os.listdir(runs.RAM)
+assert sorted(d for d in os.listdir(runs.RAM) if d.startswith('run_')) == ['run_001'] and bot.searching, os.listdir(runs.RAM)
 get(conn(), '/api/stop'); settle()
 print('concurrent Search ok')
 

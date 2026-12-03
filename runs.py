@@ -103,6 +103,21 @@ def save(run, state, arrays, seq=0):
         _done[run] = seq
 
 
+def save_floor(base, origin, dock, arrays):
+    """The floor map (explore.FLOOR layers, grid origin, dock pose) beside the runs: the next new run starts with it."""
+    import io
+    b = io.BytesIO()
+    np.savez_compressed(b, meta=np.array(json.dumps({'origin': origin, 'dock': dock})), **arrays)
+    with _lock:
+        _write(base, 'floor.npz', b.getvalue())
+
+
+def load_floor(base):
+    """(meta dict, arrays dict); raises if there is none (FileNotFoundError) or it is broken."""
+    with np.load(os.path.join(base, 'floor.npz')) as z:
+        return json.loads(str(z['meta'])), {k: z[k] for k in z.files if k != 'meta'}
+
+
 def load(run):
     """(state dict, arrays dict); raises if missing or broken."""
     with np.load(os.path.join(run, 'state.npz')) as z:

@@ -49,7 +49,7 @@ def _():
 @check('server.py:208 Search pressed again while searching: same run, breadcrumbs not doubled')
 def _():
     fresh(); bot.start_search(); bot.start_search(); settle()  # double click: two queued /api/search
-    assert sorted(os.listdir(runs.RAM)) == ['run_001'], os.listdir(runs.RAM)
+    assert sorted(d for d in os.listdir(runs.RAM) if d.startswith('run_')) == ['run_001'], os.listdir(runs.RAM)
     bot.trail = explore.Trail((0.0, 0.0)); bot.trail.add(0.4, 0.0); bot.trail.add(0.8, 0.0)
     bot.save_run(); settle()
     n = len(bot.trail.pts)
