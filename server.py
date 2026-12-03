@@ -126,7 +126,8 @@ class Bot(Node):
         # dock IR beacon (only published while one is heard, so always on): code -> (time, sensor); omni = somewhere
         # in the dock's beam, front = the dock is straight ahead
         self.beacon, self.seek, self.seek_t, self.dock_vis, self.deaf_until = {}, False, 0.0, False, 0.0
-        self.create_subscription(IrOpcode, '/ir_opcode', lambda m: self.beacon.__setitem__((m.opcode, m.sensor), time.monotonic()),
+        self.beacon_yaw = None  # (yaw, time): heading when the front receiver last heard the dock = where it is
+        self.create_subscription(IrOpcode, '/ir_opcode', self.on_opcode,
                                  qos_profile_sensor_data)
         self.trail, self.route, self.returning, self.bumps = explore.Trail(), [], False, 0
         self.create_subscription(BatteryState, '/battery_state', self.on_battery, qos_profile_sensor_data)
@@ -754,7 +755,9 @@ class Bot(Node):
         if f is None:
             return None
         if kind == 'drive':
-            return cv2.imencode('.jpg', self.render_drive(f), [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+            img = self.render_drive(f)
+            self.beacon_band(img)
+            return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
         if kind == 'mask':
             img = vision.mask(f, r) if r and not use_nn else f[:, :, 0] * 0
             if use_nn:
@@ -772,9 +775,43 @@ class Bot(Node):
                 col, t = ((0, 0, 255), 2) if ok and best else ((0, 165, 255), 1) if ok else ((160, 160, 160), 1)
                 best = best and not ok
                 cv2.rectangle(img, (x, y), (x + w, y + h), col, t)
-        if self.heard():
-            img[-10:] = (110, 30, 0)  # dark blue band at the bottom: dock IR beacon heard
+        self.beacon_band(img)
         return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+
+    def on_opcode(self, m):
+        now = time.monotonic()
+        self.beacon[(m.opcode, m.sensor)] = now
+        if m.sensor == IrOpcode.SENSOR_DIRECTIONAL_FRONT and self.pose:  # front receiver: the dock is straight ahead
+            self.beacon_yaw = (self.pose[2], now)
+
+    def dock_bearing(self):
+        """Dock direction relative to straight ahead (rad, + = left) while the beam is heard; None = heard but direction
+        unknown (only the omni receiver so far). Front receiver now: 0; else the heading it last heard it at (20 s)."""
+        if self.heard(IrOpcode.SENSOR_DIRECTIONAL_FRONT):
+            return 0.0
+        if self.beacon_yaw and time.monotonic() - self.beacon_yaw[1] < 20 and self.pose:
+            return explore.angle_diff(self.beacon_yaw[0], self.pose[2])
+        return None
+
+    def beacon_band(self, img):
+        """Dark blue at the bottom of the video where the dock's IR comes from, for the driver: a segment under the dock
+        (the front receiver's ~25 deg) when it is in view, a wedge at the left / right edge when it is off to that side,
+        a thin full-width line when it is heard but the direction is not known yet (turn to find it)."""
+        if not self.heard():
+            return
+        h, w = img.shape[:2]
+        b, bh, col = self.dock_bearing(), max(6, h // 25), (110, 30, 0)
+        if b is None:
+            img[-max(2, bh // 3):] = col
+            return
+        f = (w / 2) / math.tan(HFOV / 2)
+        if abs(b) < HFOV / 2:
+            u, half = int(w / 2 - f * math.tan(b)), int(f * math.tan(math.radians(12)))
+            img[-bh:, max(0, u - half):min(w, u + half)] = col
+            return
+        e = w // 6  # off to the side: wedge pointing that way
+        pts = np.array([(0, h - 1), (e, h - 1), (e, h - 2 * bh)] if b > 0 else [(w - 1, h - 1), (w - 1 - e, h - 1), (w - 1 - e, h - 2 * bh)])
+        cv2.fillPoly(img, [pts.astype(np.int32)], col)
 
     def heard(self, sensor=None, codes=None, within=0.6):
         """Dock beacon heard in the last `within` s (by `sensor`, one of `codes`)."""
@@ -1055,7 +1092,8 @@ class Bot(Node):
             self.deaf_until, self.mode = now + 30.0, 'plan'
             return self.explore_step(now)
         self.status = 'dock beam heard - turning to find it'
-        return self.drive(0.0, 0.4 * self.turn)
+        b = self.dock_bearing()
+        return self.drive(0.0, 0.4 * (math.copysign(1.0, b) if b else self.turn))  # toward where it was heard last
 
     def explore_step(self, now):
         """Coverage search: spin 360 at a spot (the camera checks all around), then plan a path to the reachable

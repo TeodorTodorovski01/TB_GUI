@@ -13,7 +13,8 @@ maps) on 8002 so they never use up the browser's connections that STOP needs.
 - **Camera auto exposure**: `r_set_man_exposure: false` in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/oakd_pro.yaml` (was fixed 33 ms / ISO 1600, washed out in bright
   rooms; that version saved next to it as `oakd_pro.yaml.manual-exposure`). Also reset by an `apt upgrade`.
-- **Bumpers / cliffs / lifted / IR sensors**: uncomment `hazard_detection`, `kidnap_status` and `ir_intensity` in
+- **Bumpers / cliffs / lifted / IR sensors / dock beacon**: uncomment `hazard_detection`, `kidnap_status`, `ir_intensity`
+  and `ir_opcode` (Find dock) in
   `/opt/ros/jazzy/share/turtlebot4_bringup/config/republisher.yaml`, then `sudo systemctl restart turtlebot4`.
   An `apt upgrade` of `turtlebot4_bringup` resets this file. Original saved on the robot as `~/republisher.yaml.orig`.
 

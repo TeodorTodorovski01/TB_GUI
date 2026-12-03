@@ -236,7 +236,8 @@ docked.clear()
 bot.map, bot.pose, bot.mode, bot.spun, bot.last_yaw, bot.path, bot.bans = explore.Map(), (1.4, -1.4, 0.0), 'spin', 0.0, 0.0, [], {}
 bot.beacon, bot.seek, bot.seek_t, bot.dock_vis, bot.searching, bot.returning, bot.deaf_until = {}, True, 0.0, False, True, False, 0.0
 bot.replan_t, bot.prog = 0.0, None
-for name in ('seek_step', 'heard'):
+bot.beacon_yaw = None
+for name in ('seek_step', 'heard', 'dock_bearing', 'beacon_band', 'on_opcode'):
     setattr(bot, name, types.MethodType(getattr(server.Bot, name), bot))
 bot.end_run = lambda *a, **k: docked.append(a)
 t0 = clock[0]
@@ -271,3 +272,21 @@ print('target gap ok')
 assert server.box_q({'bx': ['0.99'], 'by': ['0'], 'bs': ['0.2']}) == (0.9, 0.1, 0.2)
 assert server.box_q({'bx': ['nan'], 'by': ['0.5'], 'bs': ['0.2']}) == server.box_q({}) == (0.5, 0.5, server.vision.BOX)
 print('box query ok')
+# blue band only where the dock's IR comes from
+bot.beacon.clear(); bot.beacon_yaw = None; bot.pose = (0.0, 0.0, 0.0)
+img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img); assert not img.any(), 'nothing heard: no band'
+bot.on_opcode(types.SimpleNamespace(opcode=O.CODE_IR_BUOY_BOTH, sensor=O.SENSOR_OMNI))
+img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img)
+assert img[-1].any(axis=1).all() and not img[-10].any(), 'omni only: thin full-width line'
+bot.on_opcode(types.SimpleNamespace(opcode=O.CODE_IR_BUOY_BOTH, sensor=O.SENSOR_DIRECTIONAL_FRONT))
+img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img)
+assert img[-5, 125].any() and not img[-5, 10].any() and not img[-5, 240].any(), 'ahead: segment in the middle'
+clock[0] += 1.0; bot.pose = (0.0, 0.0, -0.2)  # turned right 11 deg: dock now left of centre
+bot.on_opcode(types.SimpleNamespace(opcode=O.CODE_IR_BUOY_BOTH, sensor=O.SENSOR_OMNI))
+img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img)
+cols = np.nonzero(img[-5].any(axis=1))[0]
+assert cols.mean() < 110, f'dock to the left: segment left of centre ({cols.mean():.0f})'
+bot.pose = (0.0, 0.0, -1.5)  # dock far to the left, out of view: wedge at the left edge
+img = np.zeros((250, 250, 3), np.uint8); bot.beacon_band(img)
+assert img[-2, 5].any() and not img[-2, 245].any()
+print('beacon band ok')
