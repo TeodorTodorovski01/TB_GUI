@@ -237,13 +237,18 @@ class Map:
         """Cell (row, col) -> odom (x, y) of its centre."""
         return self.origin[0] + (c[1] - SIZE / 2 + 0.5) * RES, self.origin[1] + (c[0] - SIZE / 2 + 0.5) * RES
 
+    def on_edge(self, pose):
+        """Robot off the grid or on its outer row/column: planners can't run from there."""
+        c = self.cell(pose[0], pose[1])
+        return c is None or not (0 < c[0] < SIZE - 1 and 0 < c[1] < SIZE - 1)
+
     def _reach(self, pose, goal=None):
         """Breadth-first search from the robot over driveable cells (INFLATE from walls, never unknown):
         (driving distance in cells, parent, walls); grids are None if the robot is off the map.
         goal (cell): stop as soon as it is reached (re-routing to a known goal)."""
-        start = self.cell(pose[0], pose[1])
-        if start is None or not (0 < start[0] < SIZE - 1 and 0 < start[1] < SIZE - 1):  # grid edge: neighbours would wrap
+        if self.on_edge(pose):  # grid edge: neighbours would wrap
             return None, None, None
+        start = self.cell(pose[0], pose[1])
         walls = self.nav_walls()
         blocked = cv2.dilate(walls.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * INFLATE + 1,) * 2)) > 0
         si, sj = start

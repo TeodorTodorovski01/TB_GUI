@@ -14,7 +14,8 @@ Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` o
 | test_search_sim.py | search, return home, Find dock, reverse limit, link loss (pause, then home; follow carries on), IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room) |
 | test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
 | test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
-| test_known_bugs.py / test_tester2.py / test_known_bugs2.py | regressions found by tester passes |
+| test_known_bugs.py / test_tester2.py / test_known_bugs2.py / test_tester3.py | regressions found by tester passes |
+| test_bugs.py | /code-review of v1.1.0: homing keeps the run's checked floor, grid edge stops (run kept), resume after restart moves the SLAM frame back, empty VERSION |
 | test_stress.py | furnished room (legs the LiDAR half sees, a shoe only IR sees), search + return, with and without odometry drift: bumps, coverage, docks |
 
 ## Simulator (PC, by hand)

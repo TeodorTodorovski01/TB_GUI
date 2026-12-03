@@ -35,10 +35,10 @@ def version():
     deploy.sh / demo.sh), else git, else ''."""
     try:
         with open(os.path.join(DIR, 'VERSION')) as f:
-            rel = 'v' + f.read().strip() + ' - '
+            rel = f.read().strip()
     except OSError:
         rel = ''
-    return rel + _build()
+    return ' - '.join(p for p in ('v' + rel if rel else '', _build()) if p)
 
 
 def _build():
@@ -154,6 +154,7 @@ class Bot(Node):
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
         self.homing, self.kroute, self.kplan_t = False, None, 0.0  # return: homing on the beacon; route_known
+        self.kept = None  # (map.seen, spots) of the run while homing cleared them (seek_home)
         self.following, self.follow_box, self.follow_seen, self.follow_t0 = False, None, 0.0, 0.0  # follow person
         self.slam_r, self.slam_c0, self.slam_t = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1e9  # SLAM correction (on_slam)
         self.create_subscription(PoseStamped, '/slam/map_odom', self.on_slam, 1)
@@ -295,6 +296,9 @@ class Bot(Node):
         if self.searching and self.run and self.seek == seek:
             return  # pressed again (double click, 2nd tab): keep going
         self.seek, self.homing = seek, False
+        if self.kept is not None:  # homing is over: the run's own checked floor + look-arounds come back
+            self.map.seen[:], self.spots = self.kept[0], self.kept[1]
+            self.kept = None
         base, where = runs.root()
         last = runs.latest(base)
         msg = None
@@ -347,6 +351,11 @@ class Bot(Node):
             f = m.moved(old, self.dock_pose)
             self.spots = [f(*p) for p in st['spots']]
         else:
+            old_r = tuple(st.get('slam_r') or (0.0, 0.0, 0.0))  # runs before 1.1.1: raw odom
+            f = m.moved(old_r, self.slam_r) if old_r != tuple(self.slam_r) else (lambda x, y: (x, y))
+            st['spots'], st['trail'] = [f(*p) for p in st['spots']], [f(*p) for p in st['trail']]
+            if st.get('pose'):
+                st['pose'] = f(*st['pose'][:2])
             d = math.dist(st['pose'][:2], self.pose[:2]) if st.get('pose') and self.pose else 0.0
             if d > RESUME_GAP:  # base restarted off the dock? the old map doesn't fit any more
                 self.status = (f'{os.path.basename(run)} was saved {d:.1f} m from here (base restarted?) - '
@@ -354,6 +363,8 @@ class Bot(Node):
                 return False
             self.spots = [tuple(p) for p in st['spots']]
             self.trail.pts = [tuple(p) for p in st['trail']] + self.trail.pts
+            if old and old_r != tuple(self.slam_r):  # a pose (with yaw): same correction as the map
+                old = compose(self.slam_r, compose(inverse(old_r), old))
             self.dock_pose = self.dock_pose or old
         self.map, self.run = m, run
         return f'carrying on with {os.path.basename(run)} ({len(self.spots)} look-around spots done)'
@@ -364,8 +375,11 @@ class Bot(Node):
         if not self.run:
             return
         st = {'kind': self.run_kind, 'status': self.status, 'origin': self.map.origin, 'n': self.map.n,
-              'spots': self.spots, 'trail': self.trail.pts, 'dock': self.dock_pose, 'pose': self.pose, 'battery': self.battery}
+              'spots': self.spots, 'trail': self.trail.pts, 'dock': self.dock_pose, 'pose': self.pose, 'battery': self.battery,
+              'slam_r': self.slam_r}
         arrays = {k: v.copy() for k, v in vars(self.map).items() if isinstance(v, np.ndarray)}
+        if self.kept is not None:  # homing: save the run's checked floor + look-arounds, not the homing's
+            arrays['seen'], st['spots'] = self.kept[0].copy(), list(self.kept[1])
         self.save_seq += 1
         seq, run, line = self.save_seq, self.run, f'saved: {self.run_kind}' + (f', END: {end[0]}' if end else '') + f' | battery {self.battery} % | ' + runs.health()
 
@@ -960,6 +974,8 @@ class Bot(Node):
     def seek_home(self, msg):
         """Return ends with Find dock: the dock's IR beacon (or the Create3 seeing the dock) is where the dock really
         is - odometry drift can't move it. Same run; the floor counts as unchecked again so it can explore for the beam."""
+        if self.kept is None:  # the run's checked floor + look-arounds: saved instead, back when the search carries on
+            self.kept = (self.map.seen.copy(), list(self.spots))
         self.returning, self.searching, self.seek, self.homing = False, True, True, True  # homing: part of a return
         self.mode, self.path, self.goal, self.bans, self.spots = 'plan', [], None, {}, []
         self.seek_t, self.deaf_until, self.replan_t, self.prog = time.monotonic(), 0.0, 0.0, (time.monotonic(), self.pose[:2])
@@ -968,7 +984,7 @@ class Bot(Node):
 
     def return_step(self):
         """Home: the dock's beacon heard -> home on it (seek_step). Else drive to the last breadcrumb before the dock
-        along route_known (the way it has driven, re-planned every 2 s so new obstacles and bumps are avoided), or
+        along route_known (the way it has driven, re-planned every 3 s so new obstacles and bumps are avoided), or
         crumb by crumb if the map has no way. At the end: dock if the dock is there, else look for its beacon."""
         x, y, yaw = self.pose
         now = time.monotonic()
@@ -1157,9 +1173,9 @@ class Bot(Node):
         self.follow_p, self.follow_path, self.follow_plan_t, self.follow_route_until = None, [], 0.0, 0.0
         self.follow_prog, self.follow_arrived = (time.monotonic(), self.pose[:2] if self.pose else (0.0, 0.0)), 0.0
         self.searching = self.returning = False
-        self.following = True  # last: the ROS thread may run follow_step as soon as this is set
         self.mode, self.turn = 'follow', 1.0
         self.status = 'follow: looking for a person'
+        self.following = True  # last: the ROS thread may run follow_step as soon as this is set
 
     def follow_step(self):
         """Follow person: the neural net's people (camera chip, else CPU); first the biggest, then the one nearest to
@@ -1358,6 +1374,8 @@ class Bot(Node):
             self.drive(0.0, 0.0)
             self.bans = {g: t for g, t in self.bans.items() if t > now}
             path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))  # scores unchecked floor only
+            if path is None and self.map.on_edge(self.pose):  # ~10 m from the start: the map ends, the search isn't over
+                return self.stop_search('reached the edge of the map (about 10 m from the start) - drive it back and press Search to carry on')
             if path is None and self.homing:  # no beacon anywhere it can reach: stop here, no return <-> homing loop
                 return self.stop_search('looked everywhere it can reach for the dock beacon, not heard - stopped, drive it to the dock')
             if path is None:

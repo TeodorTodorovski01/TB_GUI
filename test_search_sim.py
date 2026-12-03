@@ -38,7 +38,7 @@ def clearance(x, y, segs):
 
 
 clamp01 = lambda v: max(0.0, min(1.0, v))
-bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, kplan_t=0.0, homing=False, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
+bot = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), map=explore.Map(), dock_vis=False, beacon={}, kroute=None, kplan_t=0.0, homing=False, kept=None, seek=False, mode='spin', spun=0.0, last_yaw=0.0, turn=1.0,
                             searching=True, returning=False, status='', cmd=(0.0, 0.0), trail=explore.Trail((0.0, 0.0)),
                             spots=[], path=[], goal=None, bans={}, route=[], ir={}, _pts=(None, None), scan=None, steer_w=None,
                             get_logger=lambda: types.SimpleNamespace(info=lambda m: None),
