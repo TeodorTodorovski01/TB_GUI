@@ -180,6 +180,9 @@ class Demo(Node):
         s.docked = True; gh.succeed(); return Dock.Result(is_docked=True)
 
 
+import os, sys
+if os.path.exists('/etc/turtlebot4'):  # turtlebot4-setup's config: this is the real robot - fake /odom, /scan would fight it
+    sys.exit('demo_robot.py is for the PC only, not the robot')
 rclpy.init(); n = Demo()
 ex = SingleThreadedExecutor(); ex.add_node(n.g); threading.Thread(target=ex.spin, daemon=True).start()
 rclpy.spin(n)
