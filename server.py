@@ -1089,6 +1089,8 @@ class Bot(Node):
 
     def start_follow(self):
         self.following, self.follow_box, self.follow_seen, self.follow_t0 = True, None, 0.0, time.monotonic()
+        self.follow_p, self.follow_path, self.follow_plan_t, self.follow_route_until = None, [], 0.0, 0.0
+        self.follow_prog, self.follow_arrived = (time.monotonic(), self.pose[:2] if self.pose else (0.0, 0.0)), 0.0
         self.searching = self.returning = False
         self.mode, self.turn = 'follow', 1.0
         self.status = 'follow: looking for a person'
@@ -1098,7 +1100,11 @@ class Bot(Node):
         where it was (no jumping to someone else across the picture). Turn to keep them centred, drive to stay
         FOLLOW_DIST away (LiDAR toward them; box height if the LiDAR misses), never closer than what is in between,
         IR slows it near things; closer than FOLLOW_DIST: stands still (never backs away from them). Lost: turn toward where they
-        went; FOLLOW_LOST s: stop. Bumps: back off."""
+        went; FOLLOW_LOST s: stop. Bumps: back off.
+        Map (SLAM-corrected pose when pc/slam.sh runs): the person's spot is kept in map coordinates. Something
+        between it and them (LiDAR shorter than the camera says, or not free straight ahead), a bump, or the person
+        gone out of sight: it plans a route on the map to that spot and drives it around obstacles (follow_route),
+        instead of waiting or pushing into the same chair again."""
         now = time.monotonic()
         if self.link_lost(now):
             return
@@ -1110,7 +1116,7 @@ class Bot(Node):
         if self.mode == 'backoff':
             if now < self.until:
                 return self.drive(-0.05, 0.0)
-            self.mode = 'follow'
+            self.mode, self.follow_route_until, self.follow_path = 'follow', now + 5.0, []  # bumped: go round on the map
         H, W = self.frame.shape[:2]
         t, _, dets = self.nnb
         people = [b for k, s, b in (dets if now - t < 1.0 else []) if k == PERSON and s >= 0.45]
@@ -1120,7 +1126,14 @@ class Bot(Node):
             people = [b for b in people if abs(b[0] + b[2] / 2 - lx) < 0.35 * W]
         if not people:
             lost = now - self.follow_seen if self.follow_seen else now - self.follow_t0
-            if self.follow_seen and lost > FOLLOW_LOST:
+            if self.follow_p and not self.follow_arrived and lost > 0.7:  # out of sight: drive to where they were
+                r = self.follow_route(now, self.follow_p, 0.35)
+                if r in ('arrived', 'stuck', 'none'):
+                    self.follow_arrived = now
+                else:
+                    self.status = f'follow: going to where the person was last seen ({lost:.0f} s)'
+                    return
+            if self.follow_seen and now - max(self.follow_seen, self.follow_arrived) > FOLLOW_LOST:
                 return self.stop_search(f'follow: lost the person for {FOLLOW_LOST:.0f} s - stopped')
             self.status = 'follow: looking for the person' + (f' ({lost:.0f} s)' if self.follow_seen else '')
             return self.drive(0.0, 0.8 * self.turn if lost > 0.7 else 0.0)  # 10 s: more than a full turn
@@ -1132,11 +1145,32 @@ class Bot(Node):
         self.follow_box, self.follow_seen = (x, y, w, h), now
         err = (x + w / 2) / W * 2 - 1
         self.turn = -1.0 if err > 0 else 1.0  # if lost, turn toward where they were going
-        dist = self.lidar(-err * HFOV / 2, math.radians(4))  # legs are at LiDAR height
-        if not math.isfinite(dist) and y > 2 and y + h < H - 2:  # LiDAR missed: whole person in view, ~1.7 m tall
-            dist = (H / 2) / math.tan(HFOV / 2) * 1.7 / max(h, 1)
+        self.follow_arrived = 0.0
+        bearing = -err * HFOV / 2
+        dist = self.lidar(bearing, math.radians(4))  # legs are at LiDAR height
+        foot = y + h - H / 2  # feet on the floor, below the level camera: distance from how far below the middle
+        cam = (H / 2) / math.tan(HFOV / 2) * CAM_Z / foot - CAM_X if y + h < H - 2 and foot > 3 else math.inf
+        # LiDAR shorter than the feet say: something in front of them (a chair hiding the legs moves the box bottom up,
+        # so it reads far: also 'hidden', which is right)
+        hidden = math.isfinite(cam) and (not math.isfinite(dist) or cam > dist + 0.6)
+        if hidden or not math.isfinite(dist):
+            dist = cam
         fwd, left = self.points()
         room = explore.free_ahead(fwd, left, 0.0, HALF_W)  # anything in the way, the person included
+        if math.isfinite(dist):
+            px, py, yaw = self.pose
+            self.follow_p = (px + (dist + 0.15) * math.cos(yaw + bearing), py + (dist + 0.15) * math.sin(yaw + bearing))
+        blocked = hidden
+        if math.isfinite(dist) and not blocked and dist > FOLLOW_DIST + 0.1:  # map line to just short of them, robot wide
+            px, py, yaw = self.pose  # (not the view ahead: that changes as it turns, and it would flip-flop)
+            t = dist - 0.5
+            blocked = not self.map.path_clear(self.pose, [(px + t * math.cos(yaw + bearing), py + t * math.sin(yaw + bearing))])
+        if self.follow_p and math.isfinite(dist) and dist > FOLLOW_DIST + 0.1 and (blocked or now < self.follow_route_until):
+            r = self.follow_route(now, self.follow_p, FOLLOW_DIST)
+            if r not in ('arrived', 'none', 'stuck'):
+                self.status = f'following the person - going around ({dist:.1f} m)'
+                return
+        self.follow_path = []
         slow, push = self.ir_view()
         v = 0.0
         if math.isfinite(dist) and dist > FOLLOW_DIST + 0.1:
@@ -1144,6 +1178,32 @@ class Bot(Node):
         v *= clamp(1.0 - abs(err), 0.3, 1.0)  # turn first when they are at the edge of the picture
         self.drive(v, clamp(-1.5 * err + push, -0.9, 0.9))
         self.status = 'following the person' + (f' ({dist:.1f} m)' if math.isfinite(dist) else '')
+
+    def follow_route(self, now, goal, reach):
+        """Follow person on the map: route to goal (x, y), re-planned every second (the person moves, the map
+        changes), driven with go_to. 'arrived' within reach, 'none' if the map has no way there, 'stuck' after 8 s
+        without 0.3 m of progress, else 'moving'."""
+        x, y, _ = self.pose
+        if math.dist((x, y), goal) < reach:
+            self.follow_path = []
+            return 'arrived'
+        if not self.follow_path or now > self.follow_plan_t:
+            if not self.follow_path:  # new route: progress counts from now
+                self.follow_prog = (now, (x, y))
+            self.follow_path = self.map.route_to(self.pose, goal) or self.map.route_near(self.pose, goal) or []
+            self.follow_plan_t = now + 1.0
+            if not self.follow_path:
+                return 'none'
+        if math.dist((x, y), self.follow_prog[1]) > 0.3:
+            self.follow_prog = (now, (x, y))
+        elif now - self.follow_prog[0] > 8.0:
+            self.follow_path, self.follow_prog = [], (now, (x, y))
+            return 'stuck'
+        while len(self.follow_path) > 1 and math.dist(self.follow_path[0], (x, y)) < 0.3:
+            self.follow_path.pop(0)
+        if self.go_to(*self.follow_path[0], FOLLOW_V, 0.2) == 'arrived':
+            self.follow_path.pop(0)
+        return 'moving'
 
     def seek_step(self, now):
         """Find dock: explore until the omni IR receiver hears the dock's beam, turn until the front receiver hears it

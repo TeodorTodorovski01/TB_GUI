@@ -326,25 +326,30 @@ def ray_circle(x, y, ang, cx, cy, r):
     return np.where((disc > 0) & (t > 0), t, np.inf)
 
 
+BOXES = []  # low furniture: the LiDAR sees it, the camera sees over it
 room = [((-6, -6), (6, -6)), ((6, -6), (6, 6)), ((6, 6), (-6, 6)), ((-6, 6), (-6, -6))]
 fb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), frame=np.zeros((250, 250, 3), np.uint8), scan=None, mode='follow', turn=1.0,
                            until=0.0, following=True, follow_box=None, follow_seen=0.0, follow_t0=clock[0], nnb=(0.0, [], []),
-                           ir={}, _pts=(None, None), status='', cmd=(0.0, 0.0), seen=1e12, map=explore.Map(),
+                           ir={}, _pts=(None, None), status='', cmd=(0.0, 0.0), seen=1e12, map=explore.Map(), steer_w=None,
+                           follow_p=None, follow_path=[], follow_plan_t=0.0, follow_route_until=0.0,
+                           follow_prog=(0.0, (0.0, 0.0)), follow_arrived=0.0,
                            get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None))
-for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost'):
+for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost', 'follow_route', 'go_to', 'start_follow'):
     setattr(fb, name, types.MethodType(getattr(server.Bot, name), fb))
 fb.drive = lambda x, z: setattr(fb, 'cmd', (x, z))
 fb.stop_search = lambda msg: (setattr(fb, 'following', False), setattr(fb, 'status', msg), fb.drive(0, 0))
 FF = 125 / math.tan(server.HFOV / 2)
 
 
-def follow_tick(person, dt=0.1):
+def follow_tick(person, dt=0.1, segs=None):
+    segs = segs or room
     x, y, th = fb.pose
     ang = AMIN + np.arange(N) * INC + server.LIDAR_YAW + th
-    r = cast(x, y, ang, room)
+    r = cast(x, y, ang, segs)
     if person:
         r = np.minimum(r, ray_circle(x, y, ang, *person, 0.18))
     fb.scan = types.SimpleNamespace(ranges=r.tolist(), angle_min=AMIN, angle_increment=INC, range_min=0.15, range_max=12.0)
+    fb.map.update(fb.pose, fb.scan.ranges, AMIN, INC, server.LIDAR_YAW)
     dets = []
     if person:
         dx, dy = person[0] - x, person[1] - y
@@ -352,7 +357,8 @@ def follow_tick(person, dt=0.1):
         cu, hw = 125 - FF * pl / pf, FF * 0.22 / pf
         x0, x1 = max(0, int(cu - hw)), min(250, int(cu + hw))
         top, foot = max(0, int(125 - FF * 1.456 / pf)), min(250, int(125 + FF * 0.244 / pf))
-        if pf > 0.3 and x1 > x0:
+        seen = float(cast(x, y, np.array([math.atan2(dy, dx)]), [sg for sg in segs if sg not in BOXES])[0]) > math.hypot(dx, dy)
+        if pf > 0.3 and x1 > x0 and seen:  # walls hide them; low boxes (45 cm) don't
             dets = [(server.PERSON, 0.9, (x0, top, x1 - x0, foot - top))]
     fb.nnb = (clock[0], [], dets)
     fb.follow_step()
@@ -371,10 +377,11 @@ assert fb.following, fb.status
 assert min(gaps) > 0.6, f'got too close: {min(gaps):.2f} m'
 assert 0.8 < gaps[-1] < 1.6, f'not keeping up: {gaps[-1]:.2f} m behind at the end'
 print(f'follow: {gaps[-1]:.2f} m behind after the turn (closest {min(gaps):.2f} m), status "{fb.status}"')
-for k in range(130):  # person gone: looks around, stops after FOLLOW_LOST
+for k in range(300):  # person gone: drives to where they were, looks around, stops FOLLOW_LOST after that
     follow_tick(None)
 assert not fb.following and 'lost' in fb.status, fb.status
 print('follow lost -> stopped ok')
+fb.start_follow(); fb.pose, fb.map = (0.0, 0.0, 0.0), explore.Map()  # (the lost test drove it to the room's edge)
 fb.following, fb.follow_t0, fb.mode = True, clock[0], 'follow'  # lost on the right, comes back on the far left: found again
 fb.follow_box, fb.follow_seen = (230, 0, 20, 250), clock[0] - 3.0
 x, y, th = fb.pose
@@ -409,3 +416,37 @@ x, y, th = fb.pose
 follow_tick((x + 0.5 * math.cos(th), y + 0.5 * math.sin(th)))
 assert fb.cmd[0] == 0.0, f'backed up / drove: {fb.cmd}'
 print('follow: person at 0.5 m -> stands still ok')
+
+# --- Follow with the map: a low box between robot and person -> goes round it, doesn't wait behind it or bump it
+box = [((1.0, -0.4), (1.0, 0.4)), ((1.0, 0.4), (1.4, 0.4)), ((1.4, 0.4), (1.4, -0.4)), ((1.4, -0.4), (1.0, -0.4))]
+BOXES[:] = box
+fb.map, fb.pose, fb._pts = explore.Map(), (0.0, 0.0, 0.0), (None, None)
+fb.start_follow()
+segs, clear, modes = room + box, [], set()
+for k in range(400):
+    follow_tick((3.0, 0.0), segs=segs)
+    modes.add(fb.status.split(' (')[0])
+    clear.append(float(cast(fb.pose[0], fb.pose[1], np.linspace(0, 2 * math.pi, 72, endpoint=False), segs).min()))
+gap = math.hypot(3.0 - fb.pose[0], fb.pose[1])
+assert fb.following, fb.status
+assert min(clear) > 0.17, f'bumped the box: {min(clear):.2f} m'
+assert gap < 1.7, f'stuck behind the box: {gap:.2f} m from the person, {modes}'
+print(f'follow round a box: {gap:.2f} m from the person, closest to the box {min(clear) - 0.171:.2f} m, {sorted(modes)}')
+
+# --- Out of sight round a wall corner: drives to where they were last seen and finds them again
+wall = [((1.5, 0.6), (1.5, 3.0))]  # tall wall: hides the person
+BOXES[:] = []
+fb.map, fb.pose, fb._pts = explore.Map(), (0.0, 0.0, 0.0), (None, None)
+fb.start_follow()
+segs, found_again, gone = room + wall, False, False
+for k in range(500):
+    t = k * 0.1
+    follow_tick((2.2, min(0.15 * t, 1.2)), segs=segs)  # walks up behind the wall's end and waits there
+    if fb.status.startswith('follow: going to where'):
+        gone = True
+    if gone and fb.status.startswith('following'):
+        found_again = True
+assert fb.following, fb.status
+gap = math.hypot(2.2 - fb.pose[0], 1.2 - fb.pose[1])
+assert gap < 1.7 and fb.status.startswith('following'), (gap, fb.status)
+print(f'follow round a corner: {gap:.2f} m from the person behind the wall end (lost them on the way: {gone}), "{fb.status}"')

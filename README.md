@@ -66,8 +66,10 @@ until recalibrated.
 
 *Follow person* (main page and drive page, undocked): the neural net (camera chip, else CPU) finds people; the robot
 takes the biggest, then stays with the one nearest to where it was. It turns to keep them centred and drives to stay
-~1 m away (LiDAR toward them, at most 0.3 m/s, never closer than whatever is in between, IR slows it), backs away a
-little if they come closer than 0.6 m. Lost: turns toward where they went; 10 s: stops. STOP or any drive key ends
+~1 m away (LiDAR toward them, at most 0.3 m/s, IR slows it); closer than that it stands still (never backs away).
+Something between them (a chair: the LiDAR reads closer than their feet in the picture, or the map line to them is
+blocked), a bump, or out of sight: it plans a route on the map (SLAM-corrected when `pc/slam.sh` runs) to their spot and
+drives round; out of sight it goes to where they were last seen first. Then: turns toward where they went; 10 s: stops. STOP or any drive key ends
 it; bumps back it off. In `.ci/demo.sh` a simulated person walks a loop to try it.
 
 ## SLAM on the PC (optional)

@@ -208,6 +208,20 @@ class Map:
             g = (max(0, g[0] - 5) + int(ii[k]), max(0, g[1] - 5) + int(jj[k]))
         return self._corners(pose, parent, g, walls)
 
+    def route_near(self, pose, goal):
+        """Waypoints to the reachable cell nearest goal (x, y), for goals in unknown space (a person behind a box the
+        LiDAR hasn't seen round yet): driving there shows what is behind, and the next plan gets closer. None if
+        nothing is reachable."""
+        g = self.cell(*goal)
+        dist, parent, walls = self._reach(pose)
+        if dist is None or g is None:
+            return None
+        ii, jj = np.nonzero(dist >= 0)
+        if not len(ii):
+            return None
+        k = np.argmin((ii - g[0]) ** 2 + (jj - g[1]) ** 2 + 0.05 * dist[ii, jj] ** 2)
+        return self._corners(pose, parent, (int(ii[k]), int(jj[k])), walls)
+
     def path_clear(self, pose, path):
         """True while the remaining path doesn't run into anything on the map (robot width, no extra margin)."""
         w, pts = self.walls(), [tuple(pose[:2])] + list(path)
