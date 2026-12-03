@@ -77,7 +77,10 @@ class Demo(Node):
         m = LaserScan(); m.header.stamp = s.get_clock().now().to_msg(); n = 720
         m.angle_min, m.angle_increment, m.range_min, m.range_max = -math.pi, 2 * math.pi / n, 0.15, 12.0
         a = m.angle_min + m.angle_increment * np.arange(n) + math.pi / 2 + s.th  # LiDAR turned 90 deg like the real one
-        r = cast(s.x, s.y, a) + np.random.normal(0, 0.005, n)
+        r = cast(s.x, s.y, a) + np.random.normal(0, 0.01, n)  # real-world-ish: 1 cm noise, 1 % dropouts,
+        r[np.random.rand(n) < 0.01] = np.inf                       # 0.3 % stray short returns (dust, reflections)
+        stray = np.random.rand(n) < 0.003
+        r[stray] = np.random.uniform(0.16, 1.0, stray.sum())
         m.ranges = r.astype(np.float32).tolist(); s.scan.publish(m)
 
     def pub_ir(s):
@@ -88,7 +91,8 @@ class Demo(Node):
             d = float(cast(s.x, s.y, a).min()) - 0.171
             v = IR_A / (max(d, 0.0) + 0.02) ** 2 if d < 0.35 else 0
             m.readings.append(IrIntensity(header=m.header.__class__(frame_id='ir_intensity_' + k),
-                                          value=int(min(3500, v * np.random.uniform(0.95, 1.05)) + np.random.randint(0, 8))))
+                                          value=int(min(3500, v * np.random.uniform(0.85, 1.15)) + np.random.randint(0, 8)
+                                                    + (np.random.randint(200, 900) if np.random.rand() < 0.01 else 0))))  # spikes
         s.ir.publish(m)
 
     def beam(s):
@@ -160,7 +164,9 @@ class Demo(Node):
             spec = np.clip(1 - ((dx + 0.35) ** 2 + (dy + 0.35) ** 2) * 9, 0, 1)[..., None] * 140
             ball = np.array((20, 110, 245), np.float32) * lit[..., None] + spec
             img = np.where(inside[..., None], ball, img)
-        img = img * s.vig + np.random.normal(0, 3, img.shape)
+        img = img * s.vig * np.random.uniform(0.9, 1.1) + np.random.normal(0, 6, img.shape)  # exposure flicker + noise
+        if np.random.rand() < 0.1:  # motion blur / glare frame: the detector misses it sometimes, like the real camera
+            img = cv2.GaussianBlur(img, (15, 15), 0) * 1.4
         img = np.clip(img, 0, 255).astype(np.uint8)
         cv2.putText(img, 'simulated camera', (6, 244), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1)
         s.img.publish(Image(height=250, width=250, encoding='bgr8', step=750, data=img.tobytes()))

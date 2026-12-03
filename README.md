@@ -132,6 +132,20 @@ none clear -> the next crumb after the nearest one (it drove that way, so it was
 is skipped for 15 s and another picked. No progress for 40 s: stops. Stops ~0.6 m from the dock facing it, then
 runs the Create3 Dock action. Sim: a person steps onto the way home -> it goes around and docks.
 
+## Filters for noisy real sensors (`filters.py`)
+
+- **Target**: kept in the odom frame by a static Kalman filter (targets don't move; far fixes count less, range error
+  ~ distance squared; wild fixes ignored unless 3 in a row). Odometry carries it while turning and between frames,
+  so steering doesn't jump. A hit/miss belief starts tracking after 2 sightings and rides out ~4 missed frames
+  instead of flipping to "look around".
+- **Distance to target**: LiDAR and camera estimates averaged by how precise each is when they agree; the smaller
+  one when they don't (safe).
+- **IR**: median of each sensor's last 5 readings (~85 ms): single spikes are gone (map, slowing, drive page).
+- **LiDAR safety checks**: 2nd-closest return in the window, so one stray return doesn't stop the robot.
+- **Commands**: autonomous speed-ups and direction changes ramp (0.5 m/s^2, 3 rad/s^2); slowing and stopping are
+  immediate; manual driving is not ramped. Turning on the spot vs curving has hysteresis (no flip-flop).
+- The PC demo sim (`.ci/demo.sh`) adds similar noise: LiDAR dropouts/strays, IR spikes, camera flicker and blur.
+
 ## Find dock (IR beacon)
 
 *Find dock (IR)* (main page and drive page) is the same coverage search, but the target is the dock's IR beam

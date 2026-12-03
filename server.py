@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import os, time, threading, json, math, subprocess, queue
+from collections import deque
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import cv2
+import filters
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -65,6 +67,7 @@ SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
 # and slow the robot before it touches anything, like a Roomba's light bumper. Value ~0 open, rises steeply close up.
 IR_DIR = {'side_left': 1.14, 'left': 0.66, 'front_left': 0.35, 'front_center_left': 0.05,
           'front_center_right': -0.24, 'front_right': -0.59, 'right': -1.14}
+ACC_V, ACC_W = 0.5, 3.0  # m/s^2, rad/s^2: autonomous speed-up limits (filters.ramp; slowing/stopping is never limited)
 IR_SLOW, IR_FULL, IR_WALL = 150, 900, 1500  # start slowing / slowest / mark the spot on the map as an obstacle
 # UI-editable settings (calibration mode): name -> (min, max, type). Values outside are clamped.
 LIMITS = {'h_from': (0, 179, int), 'h_to': (0, 179, int), 's_min': (0, 255, int), 's_max': (0, 255, int),
@@ -93,6 +96,7 @@ class Bot(Node):
         self.path, self.goal, self.bans = [], None, {}  # search: waypoints, spot it is going to, failed goals -> until
         self.crumbs, self.ck, self.cbans = [], 0, {}  # return: crumbs to the dock, the one it heads for, blocked ones
         self.prog, self.blocked, self.pick_t, self._pts, self.steer_w = None, None, 0.0, (None, None), None
+        self.ir_q, self.trk, self.trk_f, self.spot, self.cmd_v = {}, filters.TargetTrack(HFOV), None, False, (0.0, 0.0)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_subscription(KidnapStatus, '/kidnap_status', self.on_kidnap, qos_profile_sensor_data)
@@ -181,11 +185,16 @@ class Bot(Node):
         want = self.searching or self.returning or time.monotonic() - self.drive_seen < 3
         if want and self.ir_sub is None:
             self.ir_sub = self.create_subscription(
-                IrIntensityVector, '/ir_intensity',
-                lambda m: setattr(self, 'ir', {r.header.frame_id[13:]: r.value for r in m.readings}), qos_profile_sensor_data)
+                IrIntensityVector, '/ir_intensity', self.on_ir, qos_profile_sensor_data)
         elif not want and self.ir_sub is not None:
             self.destroy_subscription(self.ir_sub)
-            self.ir_sub, self.ir = None, {}
+            self.ir_sub, self.ir, self.ir_q = None, {}, {}
+
+    def on_ir(self, m):
+        """Median of each sensor's last 5 readings (~85 ms at 59 Hz): single spikes (sunlight, shiny floor) vanish."""
+        for r in m.readings:
+            self.ir_q.setdefault(r.header.frame_id[13:], deque(maxlen=5)).append(r.value)
+        self.ir = {k: sorted(q)[len(q) // 2] for k, q in self.ir_q.items()}  # new dict: web threads read it as is
 
     def on_image(self, m):
         now = time.monotonic()
@@ -248,6 +257,7 @@ class Bot(Node):
             if msg is None:
                 runs.end(last, 'not carried on: a new run was started')
         self.path, self.goal, self.bans = [], None, {}
+        self.trk.reset()  # a new search (or carry-on) starts without an old sighting
         self.spun, self.last_yaw = 0.0, self.pose[2] if self.pose else 0.0
         if msg is None:
             self.mode, self.spots = 'spin', []
@@ -663,7 +673,8 @@ class Bot(Node):
         s = self.scan
         i0 = round((bearing - half - LIDAR_YAW - s.angle_min) / s.angle_increment)
         rs = [s.ranges[(i0 + j) % len(s.ranges)] for j in range(round(2 * half / s.angle_increment) + 1)]
-        return min((r for r in rs if s.range_min < r < s.range_max), default=math.inf)
+        ok = sorted(r for r in rs if s.range_min < r < s.range_max)
+        return ok[1] if len(ok) >= 3 else ok[0] if ok else math.inf  # 2nd closest: one stray return is ignored
 
     def gaps(self):
         """Openings too narrow for the robot, from the latest scan (worked out once per scan)."""
@@ -904,7 +915,8 @@ class Bot(Node):
         if b is None:
             self.drive(0.0, 0.0)
             return 'blocked'
-        if abs(b) > 0.8:  # big turn: on the spot (round robot)
+        self.spot = abs(b) > (0.5 if self.spot else 0.8)  # hysteresis: no flip-flop between turning and curving
+        if self.spot:  # big turn: on the spot (round robot)
             self.drive(0.0, math.copysign(clamp(1.2 * abs(b), 0.3, 0.6), b))
             return 'turning'
         slow, push = self.ir_view()
@@ -940,12 +952,15 @@ class Bot(Node):
         if self.seek:
             return self.seek_step(now)
         hit = next((b[:3] for b in self.blobs(self.frame) if b[3]), None)
-        if hit is None:
+        if self.frame is not self.trk_f:  # one tracker update per camera frame (the loop runs faster)
+            self.trk_f = self.frame
+            self.trk.update(self.pose, hit and (hit[0], self.target_gap(hit[0], hit[2]) + BUMPER))
+        if not self.trk.on:  # needs 2 sightings to start; rides out ~4 missed frames before looking around
             return self.explore_step(now)
         self.mode = 'track'
-        err, area, box = hit
+        err, r = self.trk.aim(self.pose)  # filtered, odometry-carried: steady while turning and between frames
+        gap, area = r - BUMPER, hit[1] if hit else 0.0
         self.turn = -1.0 if err > 0 else 1.0  # if lost, spin toward where it was last seen
-        gap = self.target_gap(err, box)
         if gap <= TARGET_GAP or (gap == math.inf and area > self.tcfg['stop_size'] / 100):
             self.end_run('found it', True)
             return self.stop_search('found it' + (f' ({gap * 100:.0f} cm away)' if gap < math.inf else ''))
@@ -963,7 +978,8 @@ class Bot(Node):
         h, w = self.frame.shape[:2] if self.frame is not None else (250, 250)
         below = box[1] + box[3] - h / 2  # px under the horizon
         cam = (w / 2) / math.tan(HFOV / 2) * CAM_Z / below + CAM_X if below > 2 else math.inf
-        return min(lidar, cam) - BUMPER
+        # both agree: weighted by how precise each is (LiDAR ~2 cm, camera grows with distance^2); else the smaller
+        return filters.fuse(lidar, 0.02 ** 2, cam, (0.03 + 0.05 * cam * cam) ** 2) - BUMPER
 
     def seek_step(self, now):
         """Find dock: explore until the omni IR receiver hears the dock's beam, turn until the front receiver hears it
@@ -1092,7 +1108,7 @@ class Bot(Node):
         self.get_logger().info(f'search: new route to the same goal ({why})')
         return True
 
-    def drive(self, x, z, free_reverse=False):
+    def drive(self, x, z, free_reverse=False, smooth=True):
         """Publish a velocity. No cliff sensors at the back: reversing stops after REVERSE_MAX m unless the robot has
         driven forward since, or free_reverse (manual driving with the drive page open)."""
         if x > 0:
@@ -1102,6 +1118,10 @@ class Bot(Node):
             if not free_reverse and math.dist(self.pose[:2], self.rev_from) >= REVERSE_MAX:
                 x = 0.0
                 self.status = f'reverse limit ({REVERSE_MAX * 100:.0f} cm) - drive forward, or use Drive mode to back up further'
+        if smooth:  # autonomous: speed up gradually (no jerks / stutter); slowing and stopping stay immediate
+            dt = clamp(time.monotonic() - self.last, 0.02, 0.2)
+            x, z = filters.ramp(self.cmd_v[0], x, ACC_V * dt), filters.ramp(self.cmd_v[1], z, ACC_W * dt)
+        self.cmd_v = (x, z)
         m = TwistStamped()
         m.header.stamp = self.get_clock().now().to_msg()
         m.twist.linear.x, m.twist.angular.z = x, z
@@ -1227,7 +1247,7 @@ class H(BaseHTTPRequestHandler):
             x, z = clamp(x, -0.1, 0.3), clamp(z, -1.0, 1.0)
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
-            bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0)
+            bot.searching = False; bot.drive(x, z, free_reverse=time.monotonic() - bot.drive_seen < 1.0, smooth=False)
             return self.reply(200, 'ok')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
