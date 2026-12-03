@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 *{box-sizing:border-box}
-body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:960px;margin-inline:auto}
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:12px;max-width:1280px;margin-inline:auto}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 h1{font-size:20px;margin:0 auto 0 0}
 .badge.wake{border:0;color:inherit;cursor:pointer;background:#5e35b1}
@@ -22,6 +22,9 @@ h1{font-size:20px;margin:0 auto 0 0}
 @media (prefers-reduced-motion:reduce){.badge.chg{animation:none}}
 #st{background:#1c2a3a;border-left:4px solid #4a90e2;padding:10px 12px;border-radius:6px;margin-bottom:10px;font-size:16px;min-height:42px}
 .views{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+/* the mask is only needed while calibrating in colour mode; otherwise camera + map share the row (square, so taller) */
+body:not(.calib) .views, body.nn .views{grid-template-columns:1fr 1fr}
+body:not(.calib) #mview, body.nn #mview{display:none}
 .view{position:relative}
 .view img{width:100%;aspect-ratio:1;background:#000;display:block;border-radius:6px}
 /* camera power on / off like an old CRT; radar sweep at the LiDAR's real speed while it starts */
@@ -162,7 +165,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
 </section>
 <div class="views">
   <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
-  <div class="view"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
+  <div class="view" id="mview"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
   <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m: green = camera checked, grey = floor, blue = driven, white = fixed obstacle, orange = passing (fades), yellow = trail, green line = path</span></div>
 </div>
 
@@ -337,7 +340,9 @@ const pull = (img, k) => {
   img.onerror = () => { clearTimeout(img._t); img._t = setTimeout(() => next(img, k), 500); };
   img.src = `http://${location.hostname}:8002/api/frame?k=${k}${k === 'dmap' ? '&span=' + span : ''}&t=${Date.now()}`;
 };
-const next = (img, k) => { if (!document.hidden) pull(img, k); };
+const next = (img, k) => {  // hidden (tab in the background, or the mask while not calibrating): don't make the robot draw it
+  if (!document.hidden && img.offsetParent !== null) pull(img, k); else img._t = setTimeout(() => next(img, k), 500);
+};
 // power animations. Waking (undocked, or page opened while awake): CRT on at each camera view's first new frame,
 // radar sweep on the LiDAR maps until scans flow + 2.5 s. Going to standby (docked): CRT off
 const sweeps = [];
