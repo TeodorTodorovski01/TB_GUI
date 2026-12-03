@@ -436,7 +436,7 @@ class Bot(Node):
             self.set_power(True)
 
     def set_power(self, on):
-        self.standby = not on
+        self.standby, self.motor_t = not on, time.monotonic()  # power_step's silent-LiDAR check waits for spin-up
         c = self.lidar_c[on]
         if c.service_is_ready():
             c.call_async(Empty.Request())
