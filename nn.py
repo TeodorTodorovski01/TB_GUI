@@ -80,14 +80,18 @@ def learn(frames, dets_per_frame, centres=None):
 
 def blobs(bgr, target, dets, cfg):
     """Same shape as vision.blobs: [(x_err -1..1, area fraction, (x, y, w, h), is_target)], best target first.
-    Detections of the learned class: target when the colour mix matches well enough."""
+    Detections of the learned class: target when the colour mix matches well enough. A class picked from the list
+    (hist None, no calibration): every detection of it is a target."""
     H, W = bgr.shape[:2]
     out = []
     for k, s, (x, y, w, h) in dets:
         if k not in target['cls'] or s < cfg['min_conf']:
             continue
-        hs = hist(bgr, (x, y, w, h))
-        sim = similar(hs, target['hist']) if hs else 0.0
+        if target.get('hist') is None:
+            sim = 1.0
+        else:
+            hs = hist(bgr, (x, y, w, h))
+            sim = similar(hs, target['hist']) if hs else 0.0
         out.append(((x + w / 2) / W * 2 - 1, w * h / (W * H), (x, y, w, h), sim >= cfg['match'], s * sim))
     return [b[:4] for b in sorted(out, key=lambda b: (not b[3], -b[4]))]
 

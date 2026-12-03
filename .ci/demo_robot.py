@@ -1,5 +1,6 @@
 """Placeholder robot for viewing the web UI on the PC: drivable base (/cmd_vel -> /odom), a furnished 6x6 m room
-for the LiDAR, IR sensors from the same room, a drawn camera view with an orange ball, battery, dock actions."""
+for the LiDAR, IR sensors from the same room, a drawn camera view with an orange ball, battery, dock actions, and a person walking a slow loop (for Follow
+person) with fake OAK-D neural-net detections of the person and the ball."""
 import math, time, threading
 import numpy as np, cv2, rclpy
 from rclpy.node import Node
@@ -11,6 +12,7 @@ from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
 from irobot_create_msgs.action import Undock, Dock
 from irobot_create_msgs.msg import DockStatus, IrIntensityVector, IrIntensity, IrOpcode
+from vision_msgs.msg import Detection2DArray, Detection2D, ObjectHypothesisWithPose
 
 W = 3.0  # room -3..3 m; a table, a box, a doorway 30 cm wide (too narrow: red line) and a wide one
 SEGS = [((-W, -W), (W, -W)), ((W, -W), (W, W)), ((W, W), (-W, W)), ((-W, W), (-W, -W)),
@@ -42,6 +44,24 @@ def cast(x, y, angles, which=False, segs=None):
     return (t.min(axis=1), t.argmin(axis=1)) if which else t.min(axis=1)
 
 
+PERSON_R, PERSON_H = 0.18, 1.7  # m: walking person, seen by the LiDAR as a 36 cm circle (legs + body)
+
+
+def person_at(t):
+    """A slow loop through the room, one lap in 100 s (~0.1 m/s)."""
+    ph = (t % 100.0) / 100.0 * 2 * math.pi  # open floor of the lower room: clear of the doorway wall, box, dock, ball
+    return 0.2 + 2.0 * math.cos(ph), 0.15 + 0.85 * math.sin(ph)
+
+
+def ray_circle(x, y, angles, cx, cy, r):
+    dx, dy = np.cos(angles), np.sin(angles)
+    b = dx * (cx - x) + dy * (cy - y)
+    c = (cx - x) ** 2 + (cy - y) ** 2 - r * r
+    disc = b * b - c
+    t = b - np.sqrt(np.maximum(disc, 0))
+    return np.where((disc > 0) & (t > 0), t, np.inf)
+
+
 class Demo(Node):
     def __init__(s):
         super().__init__('demo_base')
@@ -54,9 +74,10 @@ class Demo(Node):
         s.img = s.create_publisher(Image, '/oakd/rgb/preview/image_raw', 10)
         s.ir = s.create_publisher(IrIntensityVector, '/ir_intensity', 10)
         s.op = s.create_publisher(IrOpcode, '/ir_opcode', 10); s.vis = False
+        s.dets = s.create_publisher(Detection2DArray, '/oakd/nn/detections', 10)
         s.create_service(Empty, '/start_motor', lambda q, r: r); s.create_service(Empty, '/stop_motor', lambda q, r: r)
         s.g = Node('demo_actions'); ActionServer(s.g, Undock, '/undock', s.undock); ActionServer(s.g, Dock, '/dock', s.do_dock)
-        s.t = time.monotonic()
+        s.t = s.t0 = time.monotonic()  # s.t: odometry tick; s.t0: start (walking person)
         for dt, f in ((0.05, s.pub_odom), (0.125, s.pub_scan), (0.2, s.pub_dock), (1.0, s.pub_bat), (0.066, s.pub_img), (0.017, s.pub_ir), (0.1, s.pub_beacon)):
             s.create_timer(dt, f)
 
@@ -77,7 +98,8 @@ class Demo(Node):
         m = LaserScan(); m.header.stamp = s.get_clock().now().to_msg(); n = 720
         m.angle_min, m.angle_increment, m.range_min, m.range_max = -math.pi, 2 * math.pi / n, 0.15, 12.0
         a = m.angle_min + m.angle_increment * np.arange(n) + math.pi / 2 + s.th  # LiDAR turned 90 deg like the real one
-        r = cast(s.x, s.y, a) + np.random.normal(0, 0.005, n)
+        r = np.minimum(cast(s.x, s.y, a), ray_circle(s.x, s.y, a, *person_at(time.monotonic() - s.t0), PERSON_R))
+        r = r + np.random.normal(0, 0.005, n)
         m.ranges = r.astype(np.float32).tolist(); s.scan.publish(m)
 
     def pub_ir(s):
@@ -160,6 +182,34 @@ class Demo(Node):
             spec = np.clip(1 - ((dx + 0.35) ** 2 + (dy + 0.35) ** 2) * 9, 0, 1)[..., None] * 140
             ball = np.array((20, 110, 245), np.float32) * lit[..., None] + spec
             img = np.where(inside[..., None], ball, img)
+        boxes = []  # (COCO-80 class index, x, y, w, h) in the 250 px image, for the fake on-camera net
+        px, py = person_at(time.monotonic() - s.t0)
+        bx2, by2 = px - s.x, py - s.y
+        pf, pl = bx2 * math.cos(s.th) + by2 * math.sin(s.th), -bx2 * math.sin(s.th) + by2 * math.cos(s.th)
+        if pf > 0.3:
+            cu, hw = 125 - f * pl / pf, f * 0.22 / pf
+            top, foot, waist = int(125 - f * (PERSON_H - 0.244) / pf), int(125 + f * 0.244 / pf), int(125 - f * (0.9 - 0.244) / pf)
+            us = [u for u in range(max(0, int(cu - hw)), min(250, int(cu + hw) + 1)) if not z[u] < pf]
+            if us:
+                for u in us:  # dark trousers, blue shirt, skin head
+                    img[max(0, waist):max(0, min(250, foot)), u] = (60, 50, 45)
+                    img[max(0, int(top + 0.15 * (foot - top))):max(0, min(250, waist)), u] = (170, 90, 40)
+                    if abs(u - cu) < hw * 0.45:
+                        img[max(0, top):max(0, min(250, int(top + 0.15 * (foot - top)))), u] = (120, 150, 200)
+                boxes.append((0, us[0], max(top, 0), us[-1] - us[0] + 1, min(foot, 250) - max(top, 0)))
+        bx, by = BALL[0] - s.x, BALL[1] - s.y
+        bf, bl = bx * math.cos(s.th) + by * math.sin(s.th), -bx * math.sin(s.th) + by * math.cos(s.th)
+        if bf > 0.15 and abs(bl / bf) < math.tan(hfov / 2) and float(cast(s.x, s.y, np.array([math.atan2(by, bx)]))[0]) >= math.hypot(bx, by) - BALL_R - 0.01:
+            cu, cv, rad = 125 - f * bl / bf, 125 + f * (0.244 - BALL_Z) / bf, f * BALL_R / bf
+            boxes.append((32, int(cu - rad), int(cv - rad), int(2 * rad), int(2 * rad)))  # 32 = sports ball
+        m = Detection2DArray(); k = 416 / 250  # the OAK-D net's 416 px input
+        for c, x, y, w, h in boxes:
+            d = Detection2D(); hyp = ObjectHypothesisWithPose(); hyp.hypothesis.class_id, hyp.hypothesis.score = str(c), 0.85
+            d.results.append(hyp)
+            d.bbox.center.position.x, d.bbox.center.position.y = (x + w / 2) * k, (y + h / 2) * k
+            d.bbox.size_x, d.bbox.size_y = w * k, h * k
+            m.detections.append(d)
+        s.dets.publish(m)
         img = img * s.vig + np.random.normal(0, 3, img.shape)
         img = np.clip(img, 0, 255).astype(np.uint8)
         cv2.putText(img, 'simulated camera', (6, 244), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1)

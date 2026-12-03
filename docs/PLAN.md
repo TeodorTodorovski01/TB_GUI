@@ -17,14 +17,17 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Search drives up to the target, stops 30 cm away (LiDAR + camera floor distance) | experimental | no |
 | Find dock (IR beacon), blue band on the video while the beam is heard | experimental | no |
 | Filters: Kalman target track, LiDAR+camera fusion, IR median, command ramp | exp/filters | no |
-| OAK-D on-chip neural net (`setup_oakd_nn.sh`) | experimental | no |
+| OAK-D on-chip neural net (`setup_oakd_nn.sh`) | experimental | yes: 15 Hz detections |
+| SLAM on the PC (`pc/slam.sh`), fallback to odometry | experimental2 | connects + corrects; no drive test yet |
+| Pick a YOLO class (no calibration), Follow person | experimental2 | no (simulator only) |
 
 ## Next steps
 
 1. SSH key on the robot (`ssh-copy-id ubuntu@<ip>`).
 2. Robot test day: [TESTING.md](TESTING.md#robot-test-procedure), in order.
 3. Merge `exp/filters` into `experimental` if it beats it on the robot.
-4. Last resort if the Pi still struggles: web hosting on the PC (port 9000), robot only runs ROS.
+4. SLAM drive test (map quality), then Nav2 on the PC driving the search's goals, same fallback.
+5. Last resort if the Pi still struggles: web hosting on the PC (port 9000), robot only runs ROS.
 
 ## Open bugs / risks
 
@@ -44,3 +47,5 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 - OAK-D NN topic, model and box scale unverified.
 - Filter tuning (missed frames ridden out, ramp limits) only tuned in the simulator.
 - `DMAP_BACK` (server.py) must equal `BACK` (index.html).
+- Follow person: something between the robot and the person (LiDAR reads it) makes it wait, by design; it can't
+  tell two people apart beyond "nearest to where it was".

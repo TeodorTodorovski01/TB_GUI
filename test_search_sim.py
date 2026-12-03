@@ -318,3 +318,95 @@ kept = sb.slam_r
 clock[0] += 60.0; sb.on_slam(slam_msg(-2.0, 1.0, 0.3)); assert near(sb.slam_r, kept), 'PC back with a new map: no jump'
 clock[0] += 0.2; sb.on_slam(slam_msg(-2.0, 1.0, 0.35)); assert abs(sb.slam_r[2] - (kept[2] + 0.05)) < 1e-6
 print('slam correction ok')
+
+# --- Follow person: a person walks 3 m ahead then turns left; the robot keeps ~1 m behind, never bumps; lost -> stops
+def ray_circle(x, y, ang, cx, cy, r):
+    dx, dy = np.cos(ang), np.sin(ang)
+    b = dx * (cx - x) + dy * (cy - y); c = (cx - x) ** 2 + (cy - y) ** 2 - r * r; disc = b * b - c
+    t = b - np.sqrt(np.maximum(disc, 0))
+    return np.where((disc > 0) & (t > 0), t, np.inf)
+
+
+room = [((-6, -6), (6, -6)), ((6, -6), (6, 6)), ((6, 6), (-6, 6)), ((-6, 6), (-6, -6))]
+fb = types.SimpleNamespace(pose=(0.0, 0.0, 0.0), frame=np.zeros((250, 250, 3), np.uint8), scan=None, mode='follow', turn=1.0,
+                           until=0.0, following=True, follow_box=None, follow_seen=0.0, follow_t0=clock[0], nnb=(0.0, [], []),
+                           ir={}, _pts=(None, None), status='', cmd=(0.0, 0.0), seen=1e12, map=explore.Map(),
+                           get_logger=lambda: types.SimpleNamespace(info=lambda m: None, warn=lambda m: None))
+for name in ('follow_step', 'lidar', 'points', 'ir_view', 'link_lost'):
+    setattr(fb, name, types.MethodType(getattr(server.Bot, name), fb))
+fb.drive = lambda x, z: setattr(fb, 'cmd', (x, z))
+fb.stop_search = lambda msg: (setattr(fb, 'following', False), setattr(fb, 'status', msg), fb.drive(0, 0))
+FF = 125 / math.tan(server.HFOV / 2)
+
+
+def follow_tick(person, dt=0.1):
+    x, y, th = fb.pose
+    ang = AMIN + np.arange(N) * INC + server.LIDAR_YAW + th
+    r = cast(x, y, ang, room)
+    if person:
+        r = np.minimum(r, ray_circle(x, y, ang, *person, 0.18))
+    fb.scan = types.SimpleNamespace(ranges=r.tolist(), angle_min=AMIN, angle_increment=INC, range_min=0.15, range_max=12.0)
+    dets = []
+    if person:
+        dx, dy = person[0] - x, person[1] - y
+        pf, pl = dx * math.cos(th) + dy * math.sin(th), -dx * math.sin(th) + dy * math.cos(th)
+        cu, hw = 125 - FF * pl / pf, FF * 0.22 / pf
+        x0, x1 = max(0, int(cu - hw)), min(250, int(cu + hw))
+        top, foot = max(0, int(125 - FF * 1.456 / pf)), min(250, int(125 + FF * 0.244 / pf))
+        if pf > 0.3 and x1 > x0:
+            dets = [(server.PERSON, 0.9, (x0, top, x1 - x0, foot - top))]
+    fb.nnb = (clock[0], [], dets)
+    fb.follow_step()
+    v, w = fb.cmd
+    fb.pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
+    clock[0] += dt
+
+
+gaps = []
+for k in range(450):  # 45 s: 20 s along +x at 0.15 m/s, then 25 s along +y
+    t = k * 0.1
+    p = (2.0 + 0.15 * min(t, 20.0), 0.0 + 0.15 * max(0.0, t - 20.0))
+    follow_tick(p)
+    gaps.append(math.hypot(p[0] - fb.pose[0], p[1] - fb.pose[1]))
+assert fb.following, fb.status
+assert min(gaps) > 0.6, f'got too close: {min(gaps):.2f} m'
+assert 0.8 < gaps[-1] < 1.6, f'not keeping up: {gaps[-1]:.2f} m behind at the end'
+print(f'follow: {gaps[-1]:.2f} m behind after the turn (closest {min(gaps):.2f} m), status "{fb.status}"')
+for k in range(130):  # person gone: looks around, stops after FOLLOW_LOST
+    follow_tick(None)
+assert not fb.following and 'lost' in fb.status, fb.status
+print('follow lost -> stopped ok')
+fb.following, fb.follow_t0, fb.mode = True, clock[0], 'follow'  # lost on the right, comes back on the far left: found again
+fb.follow_box, fb.follow_seen = (230, 0, 20, 250), clock[0] - 3.0
+x, y, th = fb.pose
+follow_tick((x + 2.0 * math.cos(th + 0.3), y + 2.0 * math.sin(th + 0.3)))
+assert fb.status.startswith('following'), fb.status
+print('follow: person back at the other edge is picked up ok')
+
+# --- Network lost: search pauses, then goes home after LINK_HOME; return / Find dock / follow carry on
+lb = types.SimpleNamespace(seen=clock[0], following=False, returning=False, seek=False, searching=True, status='', cmd=None,
+                           run_kind='searching', saved=0)
+lb.link_lost = types.MethodType(server.Bot.link_lost, lb)
+lb.drive = lambda x, z: setattr(lb, 'cmd', (x, z))
+lb.save_run = lambda *a: setattr(lb, 'saved', lb.saved + 1)
+lb.start_return = lambda msg: (setattr(lb, 'returning', True), setattr(lb, 'searching', False), setattr(lb, 'status', msg)) and True
+lb.stop_search = lambda msg: setattr(lb, 'status', msg)
+t0 = clock[0]
+assert not lb.link_lost(t0 + 1.0), 'page there'
+assert lb.link_lost(t0 + 5.0) and lb.cmd == (0.0, 0.0) and lb.status.startswith('paused'), lb.status
+assert lb.link_lost(t0 + 11.0) and lb.returning and 'going home' in lb.status and lb.run_kind == 'network' and lb.saved == 1
+assert not lb.link_lost(t0 + 30.0), 'heading home: keeps going without the page'
+lb.returning, lb.seek = False, True
+assert not lb.link_lost(t0 + 30.0), 'Find dock: keeps going'
+lb.seek, lb.following = False, True
+assert not lb.link_lost(t0 + 300.0), 'follow person: keeps following'
+lb.start_return = lambda msg: False; lb.following = False
+lb.link_lost(t0 + 11.0); assert 'no trail home' in lb.status, lb.status
+print('network lost rules ok')
+
+# follow: person closer than 1 m -> stands still, never backs up
+fb.following, fb.follow_t0, fb.mode, fb.follow_box, fb.follow_seen = True, clock[0], 'follow', None, 0.0
+x, y, th = fb.pose
+follow_tick((x + 0.5 * math.cos(th), y + 0.5 * math.sin(th)))
+assert fb.cmd[0] == 0.0, f'backed up / drove: {fb.cmd}'
+print('follow: person at 0.5 m -> stands still ok')

@@ -59,6 +59,23 @@ until recalibrated.
   ~0.3 s a frame on 2 cores, only while NN mode is in use. Calibration learns which object class it is
   (e.g. sports ball / orange) and its colour mix, so it picks your object over others of the same kind.
   Only finds things COCO knows, and needs the object reasonably big in the 250 px preview.
+- **Pick a class** (Neural net mode, list + *Use this class*): search for *any* object of one of the 80 classes the
+  net already knows (cup, chair, sports ball ...), no calibration shots. Calibrate instead to find *your* object.
+
+## Follow person
+
+*Follow person* (main page and drive page, undocked): the neural net (camera chip, else CPU) finds people; the robot
+takes the biggest, then stays with the one nearest to where it was. It turns to keep them centred and drives to stay
+~1 m away (LiDAR toward them, at most 0.3 m/s, never closer than whatever is in between, IR slows it), backs away a
+little if they come closer than 0.6 m. Lost: turns toward where they went; 10 s: stops. STOP or any drive key ends
+it; bumps back it off. In `.ci/demo.sh` a simulated person walks a loop to try it.
+
+## SLAM on the PC (optional)
+
+`pc/slam.sh` (same Wi-Fi as the robot; `stop`, `log`): slam_toolbox in a container on the PC corrects the odometry
+drift; a relay sends the robot only `map -> odom` (`/slam/map_odom`, 5/s). The page badge shows *SLAM: PC* / *off*.
+Without the PC (3 s silence) the robot keeps the last correction and runs on its own odometry; when the PC comes back
+it re-anchors, so the pose never jumps.
 
 ### Neural net on the camera chip (OAK-D Myriad X)
 

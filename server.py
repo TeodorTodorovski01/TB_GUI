@@ -64,9 +64,12 @@ STANDBY_AFTER = 60.0     # s: on the dock it sleeps (standby: LiDAR motor off, c
                          # docks, and again this long after the last thing done on the page (Wake, Calibrate, ...)
 RUN_SAVE = 10.0          # s between run saves while searching / returning (also at every look-around spot and stop)
 RESUME_GAP = 0.18 * RUN_SAVE + 1.0  # m: after a crash the robot may be this far from the last save (search speed x gap)
+FOLLOW_DIST, FOLLOW_V, FOLLOW_LOST = 1.0, 0.3, 10.0  # follow person: keep 1 m, at most 0.3 m/s, give up after 10 s
+PERSON = 1               # nn.LABELS id of 'person'
 SLAM_GAP = 3.0           # s without a correction from the PC: SLAM counts as off (robot on its own odometry)
 RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
-LINK_PAUSE, LINK_GIVE_UP = 2.0, 60.0  # s without the page polling: pause the search / return, then give up
+LINK_PAUSE, LINK_HOME = 2.0, 10.0  # s without the page polling: pause the search, then go home and dock
+                                   # (return / Find dock carry on; follow person carries on - see link_lost)
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
 DMAP_BACK = 0.2  # drive map: robot near the bottom, this part of the map is behind it (index.html BACK: the same)
 DMAP_SPANS = (2.0, 3.0, 4.0, 6.0)  # m across the drive map (zoom buttons); each one is drawn and cached separately
@@ -140,6 +143,7 @@ class Bot(Node):
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
+        self.following, self.follow_box, self.follow_seen, self.follow_t0 = False, None, 0.0, 0.0  # follow person
         self.slam_r, self.slam_c0, self.slam_t = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1e9  # SLAM correction (on_slam)
         self.create_subscription(PoseStamped, '/slam/map_odom', self.on_slam, 1)
         self.motor_t = 0.0  # last time power_step restarted a silent LiDAR
@@ -211,7 +215,7 @@ class Bot(Node):
             job[1].set()
 
     def sub_ir(self):
-        want = self.searching or self.returning or time.monotonic() - self.drive_seen < 3
+        want = self.searching or self.returning or self.following or time.monotonic() - self.drive_seen < 3
         if want and self.ir_sub is None:
             self.ir_sub = self.create_subscription(
                 IrIntensityVector, '/ir_intensity',
@@ -529,7 +533,7 @@ class Bot(Node):
         kinds = {d.type for d in m.detections}
         if m.detections:  # for the drive page: which side bumped / saw a cliff
             self.hz = (time.monotonic(), [(d.type, d.header.frame_id) for d in m.detections])
-        if not (self.searching or self.returning):
+        if not (self.searching or self.returning or self.following):
             return  # manual driving: the Create3's own reflexes handle it
         if HazardDetection.WHEEL_DROP in kinds:
             return self.stop_search('wheel dropped (lifted?) - stopped')
@@ -600,7 +604,8 @@ class Bot(Node):
         done = None
         while True:
             f, t0 = self.frame, time.monotonic()
-            if self.det_mode != 'nn' or f is None or not (self.searching and not self.seek or t0 - self.view_seen < 2):
+            nn_mode = self.det_mode == 'nn' and (self.searching and not self.seek or t0 - self.view_seen < 2)
+            if f is None or not (nn_mode or self.following):  # follow person needs the net in colour mode too
                 time.sleep(0.2)
                 continue
             cam = self.camnn[1]
@@ -610,11 +615,11 @@ class Bot(Node):
                     time.sleep(0.05)  # camera result already used: wait for the next one
                     continue
                 done, dets, t = cam, nn.detect(f) if dets is None else dets, self.nnt
-                self.nnb = (time.monotonic(), nn.blobs(f, t, dets, t['cfg']) if t else [], dets)
+                self.nnb = (time.monotonic(), nn.blobs(f, t, dets, t['cfg']) if t and self.det_mode == 'nn' else [], dets)
             except Exception as e:  # keep the thread alive; search sees no target
                 self.get_logger().error(f'nn: {e}')
                 time.sleep(1.0)
-            if not self.searching and self.nn_src == 'cpu':
+            if not (self.searching or self.following) and self.nn_src == 'cpu':
                 time.sleep(max(0.0, 1.0 - (time.monotonic() - t0)))
 
     @property
@@ -849,7 +854,7 @@ class Bot(Node):
                    for k, t in list(self.beacon.items()))
 
     def stop_search(self, msg):
-        self.searching, self.returning, self.status, self.seek = False, False, msg, False
+        self.searching, self.returning, self.status, self.seek, self.following = False, False, msg, False, False
         self.drive(0.0, 0.0)
         if self.run:  # stopped by itself (lifted, stuck, no data ...): the run stays open, Search carries on
             self.run_kind = 'stopped'
@@ -859,7 +864,7 @@ class Bot(Node):
         """STOP button: end search, cancel dock/undock, zero velocity, ignore drive commands for 0.5 s.
         active: was it searching / returning (the web thread already cleared the flags, see do_GET)."""
         active = (self.searching or self.returning) if active is None else active
-        self.searching, self.returning, self.status, self.seek = False, False, 'STOPPED', False
+        self.searching, self.returning, self.status, self.seek, self.following = False, False, 'STOPPED', False, False
         self.stop_until = time.monotonic() + 0.5  # drop drive requests already in flight
         self.drive(0.0, 0.0)
         for g in self.goals:
@@ -871,16 +876,23 @@ class Bot(Node):
             self.auto_t, self.auto_off = None, self.run_info.get('name')
 
     def link_lost(self, now):
-        """The page polls /api/info every 1 s; silence = no one can press STOP. Wi-Fi drops are common, so first
-        stand still and carry on when the page is back; only give up after LINK_GIVE_UP."""
+        """The page polls /api/info every 1 s; silence = no one can press STOP. Wi-Fi drops are common, so a search
+        first stands still and carries on if the page is back within LINK_HOME; after that it goes home and docks
+        (the run stays unfinished: Carry on later). Already heading home (return, Find dock): keeps going. Follow
+        person: keeps following (it stops by itself after losing the person for FOLLOW_LOST)."""
         gone = now - self.seen
-        if gone > LINK_GIVE_UP:
-            self.stop_search(f'no connection to the page for {LINK_GIVE_UP:.0f} s - stopped')
-        elif gone > LINK_PAUSE:
-            self.drive(0.0, 0.0)
-            self.status = 'paused: lost the connection to the page - carries on when it is back'
-        else:
+        if gone <= LINK_PAUSE or self.following or self.returning or self.seek:
             return False
+        if gone > LINK_HOME:
+            msg = f'no connection to the page for {LINK_HOME:.0f} s - going home to dock'
+            if self.start_return(msg):
+                self.run_kind = 'network'  # unfinished, not resumed by itself (only 'battery' is)
+                self.save_run()
+            else:
+                self.stop_search('no connection to the page and no trail home - stopped')
+            return True
+        self.drive(0.0, 0.0)
+        self.status = f'paused: lost the connection to the page - goes home to dock after {LINK_HOME:.0f} s'
         return True
 
     def search_step(self):
@@ -889,6 +901,8 @@ class Bot(Node):
                 self._search_step()
             elif self.returning:
                 self._return_step()
+            elif self.following:
+                self.follow_step()
         if self.status != self._logged:  # journalctl -u tb4web (and the run's log.txt) show what the search did
             self._logged = self.status
             self.get_logger().info(self.status)
@@ -1072,6 +1086,64 @@ class Bot(Node):
         below = box[1] + box[3] - h / 2  # px under the horizon
         cam = (w / 2) / math.tan(HFOV / 2) * CAM_Z / below + CAM_X if below > 2 else math.inf
         return min(lidar, cam) - BUMPER
+
+    def start_follow(self):
+        self.following, self.follow_box, self.follow_seen, self.follow_t0 = True, None, 0.0, time.monotonic()
+        self.searching = self.returning = False
+        self.mode, self.turn = 'follow', 1.0
+        self.status = 'follow: looking for a person'
+
+    def follow_step(self):
+        """Follow person: the neural net's people (camera chip, else CPU); first the biggest, then the one nearest to
+        where it was (no jumping to someone else across the picture). Turn to keep them centred, drive to stay
+        FOLLOW_DIST away (LiDAR toward them; box height if the LiDAR misses), never closer than what is in between,
+        IR slows it near things; closer than FOLLOW_DIST: stands still (never backs away from them). Lost: turn toward where they
+        went; FOLLOW_LOST s: stop. Bumps: back off."""
+        now = time.monotonic()
+        if self.link_lost(now):
+            return
+        if self.frame is None or self.scan is None or self.pose is None:
+            if now - self.follow_t0 < 15.0:
+                self.status = 'follow: waiting for camera / LiDAR / odometry'
+                return
+            return self.stop_search('no camera/LiDAR/odometry data')
+        if self.mode == 'backoff':
+            if now < self.until:
+                return self.drive(-0.05, 0.0)
+            self.mode = 'follow'
+        H, W = self.frame.shape[:2]
+        t, _, dets = self.nnb
+        people = [b for k, s, b in (dets if now - t < 1.0 else []) if k == PERSON and s >= 0.45]
+        near = self.follow_box and now - self.follow_seen < 1.0  # just seen: stay with the same person
+        if near and people:
+            lx = self.follow_box[0] + self.follow_box[2] / 2
+            people = [b for b in people if abs(b[0] + b[2] / 2 - lx) < 0.35 * W]
+        if not people:
+            lost = now - self.follow_seen if self.follow_seen else now - self.follow_t0
+            if self.follow_seen and lost > FOLLOW_LOST:
+                return self.stop_search(f'follow: lost the person for {FOLLOW_LOST:.0f} s - stopped')
+            self.status = 'follow: looking for the person' + (f' ({lost:.0f} s)' if self.follow_seen else '')
+            return self.drive(0.0, 0.8 * self.turn if lost > 0.7 else 0.0)  # 10 s: more than a full turn
+        if near:
+            lx = self.follow_box[0] + self.follow_box[2] / 2
+            x, y, w, h = min(people, key=lambda b: abs(b[0] + b[2] / 2 - lx))
+        else:
+            x, y, w, h = max(people, key=lambda b: b[2] * b[3])
+        self.follow_box, self.follow_seen = (x, y, w, h), now
+        err = (x + w / 2) / W * 2 - 1
+        self.turn = -1.0 if err > 0 else 1.0  # if lost, turn toward where they were going
+        dist = self.lidar(-err * HFOV / 2, math.radians(4))  # legs are at LiDAR height
+        if not math.isfinite(dist) and y > 2 and y + h < H - 2:  # LiDAR missed: whole person in view, ~1.7 m tall
+            dist = (H / 2) / math.tan(HFOV / 2) * 1.7 / max(h, 1)
+        fwd, left = self.points()
+        room = explore.free_ahead(fwd, left, 0.0, HALF_W)  # anything in the way, the person included
+        slow, push = self.ir_view()
+        v = 0.0
+        if math.isfinite(dist) and dist > FOLLOW_DIST + 0.1:
+            v = clamp(0.6 * (dist - FOLLOW_DIST), 0.0, FOLLOW_V) * slow * clamp((room - FOLLOW_DIST + 0.3) / 0.5, 0.0, 1.0)
+        v *= clamp(1.0 - abs(err), 0.3, 1.0)  # turn first when they are at the edge of the picture
+        self.drive(v, clamp(-1.5 * err + push, -0.9, 0.9))
+        self.status = 'following the person' + (f' ({dist:.1f} m)' if math.isfinite(dist) else '')
 
     def seek_step(self, now):
         """Find dock: explore until the omni IR receiver hears the dock's beam, turn until the front receiver hears it
@@ -1329,11 +1401,11 @@ def _standby_jpg():
 STANDBY_JPG = _standby_jpg()
 
 # page actions that count as using the robot: they wake it from standby / keep it awake. Just watching doesn't
-WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/seek', '/api/home', '/api/undock', '/api/dock',
+WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/seek', '/api/follow', '/api/home', '/api/undock', '/api/dock',
          '/api/mode', '/api/target', '/api/set'}
 
 # answered on the web thread: they only read (pictures are drawn there so the ROS thread never waits for JPEG work)
-READ_ONLY = {'/', '/drive', '/robot.svg', '/api/info', '/api/sensors', '/api/settings', '/api/targets', '/api/frame'}
+READ_ONLY = {'/', '/drive', '/robot.svg', '/api/classes', '/api/info', '/api/sensors', '/api/settings', '/api/targets', '/api/frame'}
 
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'  # keep-alive: no new TCP connection per request (every reply has Content-Length)
@@ -1356,8 +1428,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, f'bad request: {e}')
         if u.path == '/api/stop':  # at once, even if the ROS thread is busy: zero speed (publish is thread-safe) and
             # no more search driving; the rest (run end, goals) follows on the ROS thread and is never dropped
-            active = bot.searching or bot.returning
-            bot.searching = bot.returning = False
+            active = bot.searching or bot.returning or bot.following
+            bot.searching = bot.returning = bot.following = False
             bot.stop_until = time.monotonic() + 0.5
             bot.pub.publish(TwistStamped())
             try:
@@ -1414,7 +1486,7 @@ class H(BaseHTTPRequestHandler):
             if time.monotonic() < bot.stop_until:
                 return self.reply(200, 'stopped')
             free = time.monotonic() - bot.drive_seen < 1.0 or q.get('free') == ['1']  # drive page open / calibrating
-            bot.searching = False; bot.drive(x, z, free_reverse=free)
+            bot.searching = bot.following = False; bot.drive(x, z, free_reverse=free)
             return self.reply(200, 'ok')
         if u.path == '/api/info':
             bot.seen = time.monotonic()
@@ -1426,7 +1498,7 @@ class H(BaseHTTPRequestHandler):
                                                'learned': nn.name(bot.nnt) if bot.nnt else None,
                                                'light': {'bright': round(bot.light.bright or 0), 'k': round(bot.light_k, 2),
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
-                                               'searching': bot.searching, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
+                                               'searching': bot.searching, 'following': bot.following, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
                                                'bat': bot.battery_health(), 'version': VERSION, 'lidar_hz': round(bot.lidar_hz, 1),
                                                'lidar_on': time.monotonic() - bot.scan_t < 0.5,
@@ -1501,6 +1573,27 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'no odometry yet')
             bot.start_search(new=q.get('new') == ['1'])  # ?new=1: don't carry on with the open run
             return self.reply(200, bot.status)
+        if u.path == '/api/follow':  # follow person (neural net on the camera chip, else the CPU)
+            if bot.docked:
+                return self.reply(409, 'undock first')
+            if bot.nn_src != 'camera' and not nn.ok:
+                return self.reply(409, 'no neural net (camera chip not set up, models/ missing)')
+            bot.start_follow()
+            return self.reply(200, bot.status)
+        if u.path == '/api/nnclass':  # neural-net target picked from the 80 classes YOLO knows: no calibration
+            k = int(q.get('k', ['-1'])[0])
+            if k not in nn.COCO80:
+                raise ValueError('unknown class')
+            if bot.searching:
+                return self.reply(409, 'stop the search first')
+            bot.det_mode, bot.samples, bot.sdets = 'nn', [], []
+            bot.nnt = {'cls': [k], 'hist': None, 'cfg': {**nn.DEFAULTS, **((bot.nnt or {}).get('cfg') or {})}}
+            bot.names['nn'] = f'any {nn.LABELS[k]}'
+            bot.save()
+            bot.status = f'looking for: any {nn.LABELS[k]} - press Search'
+            return self.reply(200, bot.status)
+        if u.path == '/api/classes':
+            return self.reply(200, json.dumps([[k, nn.LABELS[k]] for k in sorted(nn.COCO80, key=lambda k: nn.LABELS[k])]), 'application/json')
         if u.path == '/api/seek':  # Find dock: search for the dock's IR beacon
             if bot.docked:
                 return self.reply(409, 'already docked')

@@ -11,7 +11,7 @@ Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` o
 | test_explore.py | map, coverage planner, steering, breadcrumbs, drive-map image |
 | test_vision.py | colour detector, light adaptation |
 | test_nn.py / test_nn_camera.py | CPU neural net; OAK-D detection messages |
-| test_search_sim.py | search, return home, Find dock, reverse limit, link loss, IR slowing, battery ETA/health, standby (simulated room) |
+| test_search_sim.py | search, return home, Find dock, reverse limit, link loss, IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room) |
 | test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
 | test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
 | test_known_bugs.py / test_tester2.py / test_known_bugs2.py | regressions found by tester passes |
@@ -23,7 +23,8 @@ drivable base, furnished LiDAR room, IR sensors, ray-cast camera with an orange 
 dock with an IR beam, battery, and real-world noise (LiDAR dropouts/strays, IR spikes, camera flicker/blur).
 
 Check after UI or search changes: calibrate on the ball → back off → Search → "found it (~30 cm)"; drive at a wall
-on /drive (IR arcs turn red, cm values drop); Undock → drive away → Find dock (IR) → docks.
+on /drive (IR arcs turn red, cm values drop); Undock → drive away → Find dock (IR) → docks. Undock → Follow person → follows the walking person ~1 m behind.
+Neural net mode → pick a class → Search.
 
 ## Robot test procedure
 
@@ -40,3 +41,6 @@ Watch: `journalctl -u tb4web -f` and the run's `log.txt` (health lines: load, me
 - [ ] Find dock: blue band when the beam is heard; docks from ~2 m away and from behind an obstacle
 - [ ] deploy `exp/filters`: compare stutter and lost targets with experimental; rollback if worse
 - [ ] OAK-D NN (`setup_oakd_nn.sh --apply`, restarts turtlebot4): detections arrive, boxes line up
+- [ ] pick class "cup" (or other) → Search finds a cup without calibration
+- [ ] Follow person: walk away slowly, turn a corner, step out of view and back; STOP ends it
+- [ ] `pc/slam.sh` running: drive a loop, badge SLAM: PC; stop it mid-drive → badge off, robot carries on

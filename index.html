@@ -151,7 +151,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
     <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot near the bottom facing up"><svg id="hud" aria-hidden="true"></svg>
       <div id="zoom"></div></div>
     <div class="row drow"><button data-for="dockbtn">Undock</button><button data-for="sleep">&#9790; Sleep</button>
-      <button data-for="home">&#8962; Return to dock</button><button data-for="seek">Find dock (IR)</button>
+      <button data-for="home">&#8962; Return to dock</button><button data-for="seek">Find dock (IR)</button><button data-for="follow">Follow person</button>
       <button data-for="clearmap">Clear map</button></div>
     <p class="dnote">Drive with the keyboard: hold <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = STOP,
       <b>W</b>/<b>S</b> drive speed, <b>E</b>/<b>Q</b> turn speed (<span id="dspd"></span>).</p>
@@ -189,12 +189,16 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
     <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button>
       <button id="seek" title="Search the room for the dock's IR beacon (like Search, no camera needed), drive to it and dock.
 The camera picture gets a dark blue band at the bottom while the beacon is heard.">Find dock (IR)</button></div>
+    <div class="row"><button id="follow" title="Neural net finds a person; the robot turns to keep them centred and stays about 1 m behind.
+Lost for 10 s: stops. STOP or any drive key ends it.">Follow person</button></div>
     <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
   </div>
 
   <div class="card" id="findcard">
     <h2>Find object <span class="hint" id="tgt"></span></h2>
     <div class="seg" id="modes"><button data-m="color">Colour</button><button data-m="nn">Neural net</button></div>
+    <div class="row only-nn"><select id="nncls" style="flex:1" title="One of the 80 things the neural net already knows"></select>
+      <button id="usecls" title="Search for any object of this class - no calibration shots needed">Use this class</button></div>
     <button id="cal" style="width:100%">1. Calibrate (or load a saved target below)</button>
     <div id="calpanel">
       <p class="hint only-nn">Put the object inside the <b style="color:#3f3">green square</b>. The neural net knows
@@ -311,6 +315,11 @@ const btn = (id, text, off) => [$(id), ...document.querySelectorAll(`.drow butto
 });
 $('home').onclick = () => api('home');
 $('seek').onclick = () => api('seek');
+$('follow').onclick = () => api('follow');
+$('usecls').onclick = () => api('nnclass?k=' + $('nncls').value).then(refresh);
+get('/api/classes').then(r => r.json()).then(cs => {
+  $('nncls').innerHTML = cs.map(([k, n]) => `<option value="${k}"${n === 'sports ball' ? ' selected' : ''}>${n}</option>`).join('');
+}).catch(() => {});
 $('wake').onclick = () => api('wake');
 
 // pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
@@ -602,6 +611,8 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   const R = i.run || {}, cont = R.same && !i.searching;  // unfinished run for this target: Search carries on with it
   $('seek').disabled = i.docked !== false || i.searching || i.returning;
+  btn('follow', i.following ? 'Following... (STOP ends it)' : 'Follow person', i.docked !== false || i.searching || i.returning || i.following || !(i.nn_ok || i.nn_src === 'camera'));
+  $('usecls').disabled = i.searching;
   $('seek').textContent = i.seek ? 'Finding dock... (STOP ends it)' : 'Find dock (IR)' + (i.beacon ? ' \u2022 beam heard' : '');
   $('find').textContent = i.seek ? '2. Search' : i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
   $('newrun').hidden = !cont;
