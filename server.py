@@ -75,7 +75,8 @@ LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (chec
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
 TARGET_GAP = 0.30        # m from the bumper: the search drives up to the target and stops this far from it
 BUMPER = 0.171           # m, Create3 centre to bumper
-HALF_W = 0.17 + 0.05     # m, half the corridor the robot needs to drive through (Create3 radius + 5 cm)
+HALF_W = 0.171 + 0.01    # m, half the corridor the robot needs: Create3 radius + 1 cm LiDAR noise (the +5 cm of
+                         # PASS_W is only the drive page's warning line, not for navigating)
 NEED = 0.35              # m free (from the bumper) for the local steering to call a direction open
 SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
 LOOK_STEP, LOOK_HOLD = HFOV / 2, 1.0  # look-around: turn half a camera frame, then hold still this long (s)
@@ -1012,6 +1013,10 @@ class Bot(Node):
             if now < self.until:
                 return self.drive(-0.05, 0.0)
             self.mode = 'plan'
+            if self.path and self.goal and not self.seek:  # bumped on the way: same goal, new route around the bump
+                self.mode, self.prog = 'go', (now, self.pose[:2])
+                if not self.reroute(now, 'bumped'):
+                    return  # unreachable now: banned, plans another
         if self.mode != 'spin' or now < self.hold_until:  # turning frames are blurred: only still ones count
             self.map.see(self.pose, HFOV)  # this frame's view counts as checked, 1 m (seek: shortcut, beam ~ camera reach)
         if self.seek:
@@ -1122,7 +1127,7 @@ class Bot(Node):
         if self.mode == 'plan':
             self.drive(0.0, 0.0)
             self.bans = {g: t for g, t in self.bans.items() if t > now}
-            path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))
+            path, gain, goal = self.map.plan(self.pose, banned=list(self.bans))  # scores unchecked floor only
             if path is None:
                 msg = 'searched everywhere it can reach - not found'
                 self.end_run(msg)

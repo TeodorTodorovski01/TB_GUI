@@ -148,6 +148,23 @@ assert sorted(os.listdir(runs.RAM)) == ['run_001'] and bot.searching, os.listdir
 get(conn(), '/api/stop'); settle()
 print('concurrent Search ok')
 
+# bumped on the way to a goal: same goal on a new route; banned (another one planned) only if it can't be reached now
+import math
+import numpy as np
+bot.det_mode, bot.seek, bot.searching, bot.returning, bot.run = 'nn', False, True, False, None
+bot.frame = np.zeros((250, 250, 3), np.uint8)
+bot.scan = types.SimpleNamespace(ranges=[3.0] * 360, angle_min=-math.pi, angle_increment=2 * math.pi / 360)
+bot.pose, bot.seen, bot.battery = (0.0, 0.0, 0.0), time.monotonic(), 80
+bot.map, bot.bans, bot.goal, bot.path, bot.reroutes = explore.Map(), {}, (1.5, 0.0), [(1.5, 0.0)], 0
+bot.mode, bot.until, bot.replan_t = 'backoff', 0.0, math.inf
+bot.map.route_to = lambda pose, goal: [goal]
+bot._search_step()
+assert bot.goal == (1.5, 0.0) and bot.mode == 'go' and not bot.bans, (bot.mode, bot.goal, bot.bans)
+bot.mode, bot.until, bot.seen = 'backoff', 0.0, time.monotonic()
+bot.map.route_to = lambda pose, goal: None
+bot._search_step()
+assert (1.5, 0.0) in bot.bans and bot.mode == 'plan', (bot.mode, bot.bans)
+print('bump keeps the goal ok')
 web.shutdown(); rclpy.shutdown(); spin.join(5)
 import sys; sys.stdout.flush()
 os._exit(0)
