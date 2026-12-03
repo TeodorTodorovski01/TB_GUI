@@ -3,3 +3,4 @@ __pycache__/
 .claude/
 colors.json
 targets.json
+version.txt

@@ -96,10 +96,11 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 .hz{border-radius:6px;padding:6px;font-size:13px;font-weight:bold;text-align:center;background:#1b1b1b;color:#555}
 .hz.on{background:#c62828;color:#fff}
 .dnote{font-size:13px;color:#aaa;margin:4px 0 0}
+h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
 </style></head><body>
 
 <header>
-  <h1>TurtleBot 4</h1>
+  <h1>TurtleBot 4 <small id="ver" title="branch @ commit running on the robot"></small></h1>
   <span id="link" class="badge">connecting...</span>
   <span id="dk" class="badge">dock: ?</span>
   <span class="batwrap" tabindex="0" aria-label="battery details"><span id="bat" class="badge">battery: ?</span>
@@ -480,6 +481,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('undock').disabled = i.docked === false;
   $('home').disabled = i.docked !== false || !i.crumbs || i.returning;
   $('home').textContent = i.returning ? 'Returning... (STOP to cancel)' : `\u2302 Return to dock (${i.crumbs} crumbs)`;
+  $('ver').textContent = i.version || '';
   if (!timer) say(i.status);
   const n = i.shots % 4 || (i.shots && 4);
   $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);

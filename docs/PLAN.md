@@ -28,6 +28,11 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 
 ## Open bugs / risks
 
+- **2026-12-03 robot crash**: `corrupted size vs. prev_size` (heap corruption) 2 s after STOP while the drive map
+  rendered, with the single ROS thread already in. Suspect: OpenCV/numpy on shared state from web threads and the ROS
+  thread at once -> one `Bot.cv` lock now (unproven). Next crash: get the apport core (/var/crash) for a native trace.
+- Fixed: server stayed half-alive after SIGTERM (ROS dead, web holding port 8000) -> process now exits with the ROS thread.
+
 - Robot: logind RemoveIPC wipes `/dev/shm/tb_runs` (RAM runs) when the last ubuntu login ends; runs.root() now re-creates
   it at once, but RAM runs are lost then. Use the USB stick, or `sudo loginctl enable-linger ubuntu`.
 - `deploy.sh` restart needs sudo with a password: add a NOPASSWD rule for `systemctl restart/kill tb4web`.

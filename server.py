@@ -28,6 +28,23 @@ except ImportError:
 CAM_NN_TOPIC = '/oakd/nn/detections'
 
 DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def version():
+    """'branch @ commit' for the page title: version.txt (written by deploy.sh / demo.sh), else git, else ''."""
+    try:
+        with open(os.path.join(DIR, 'version.txt')) as f:
+            return f.read().strip()
+    except OSError:
+        pass
+    try:
+        g = lambda *a: subprocess.run(['git', '-C', DIR, *a], capture_output=True, text=True, timeout=2).stdout.strip()
+        return f"{g('rev-parse', '--abbrev-ref', 'HEAD')} @ {g('rev-parse', '--short', 'HEAD')}".strip(' @')
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+VERSION = version()
 CALIB = os.path.join(DIR, 'colors.json')  # active target, both modes
 TARGETS = os.path.join(DIR, 'targets.json')  # saved, named targets: {'color': {name: ...}, 'nn': {name: ...}}
 clamp = lambda v, lo, hi: max(lo, min(hi, v))
@@ -87,6 +104,9 @@ class Bot(Node):
         self._bl, self._jpg, self._logged = (None, []), {}, ''  # colour blobs of the last frame; rendered pictures
         self.create_timer(0.1, self.watchdog)
         self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
+        # one lock for OpenCV/numpy work on shared state (map, camera frame): renders on web threads vs the ROS thread
+        # (image, scan, search step). Suspect for heap corruption ('corrupted size vs. prev_size') seen 2026-12-03.
+        self.cv = threading.Lock()
         self.img_sub = self.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.pose, self.map, self.mode, self.spots = None, explore.Map(), 'spin', []  # pose = (x, y, yaw) from /odom
@@ -193,8 +213,9 @@ class Bot(Node):
             return
         self.img_t = now
         f = self.bridge.imgmsg_to_cv2(m, 'bgr8')
-        self.light.update(f)
-        self.frame = self.light.apply(f)  # colour-corrected: everything (view, calibration, both detectors) uses this
+        with self.cv:
+            self.light.update(f)
+            self.frame = self.light.apply(f)  # colour-corrected: everything (view, calibration, both detectors) uses this
 
     @property
     def light_k(self):
@@ -205,7 +226,8 @@ class Bot(Node):
     def on_scan(self, m):
         self.scan = m
         if self.pose:
-            self.map.update(self.pose, m.ranges, m.angle_min, m.angle_increment, LIDAR_YAW)
+            with self.cv:
+                self.map.update(self.pose, m.ranges, m.angle_min, m.angle_increment, LIDAR_YAW)
 
     def power_step(self):
         """Standby on the dock: right after docking (on_dock), else STANDBY_AFTER after the last page action; awake
@@ -700,8 +722,11 @@ class Bot(Node):
         now = time.monotonic()
         t, jpg = self._jpg.get((kind, span), (0.0, None))
         if now - t >= RENDER_DT[kind] * (25 if self.standby else 1):  # map in standby: nothing moves, every 5 s
-            jpg = self.render(kind, span)
-            self._jpg[(kind, span)] = (now, jpg)
+            with self.cv:  # one renderer at a time (a 2nd viewer waiting gets the fresh picture from the cache)
+                t, jpg = self._jpg.get((kind, span), (0.0, None))
+                if now - t >= RENDER_DT[kind] * (25 if self.standby else 1):
+                    jpg = self.render(kind, span)
+                    self._jpg[(kind, span)] = (time.monotonic(), jpg)
         return jpg
 
     def render(self, kind, span=6.0):
@@ -782,10 +807,11 @@ class Bot(Node):
         return True
 
     def search_step(self):
-        if self.searching:
-            self._search_step()
-        elif self.returning:
-            self._return_step()
+        with self.cv:
+            if self.searching:
+                self._search_step()
+            elif self.returning:
+                self._return_step()
         if self.status != self._logged:  # journalctl -u tb4web (and the run's log.txt) show what the search did
             self._logged = self.status
             self.get_logger().info(self.status)
@@ -1241,7 +1267,7 @@ class H(BaseHTTPRequestHandler):
                                                          'ref': (bot.cfg or {}).get('ref_v'), 'gain': [round(float(g), 2) for g in bot.light.gain]},
                                                'searching': bot.searching, 'seek': bot.seek and bot.searching, 'beacon': bot.heard(), 'returning': bot.returning, 'standby': bot.standby,
                                                'crumbs': len(bot.trail.pts), 'run': bot.run_info,
-                                               'bat': bot.battery_health()}), 'application/json')
+                                               'bat': bot.battery_health(), 'version': VERSION}), 'application/json')
         if u.path == '/api/sensors':  # drive page, ~5/s; also its heartbeat for unlimited reversing
             bot.drive_seen = time.monotonic()
             t, hz = bot.hz
@@ -1348,7 +1374,21 @@ if __name__ == '__main__':  # importable for tests
     rclpy.init()
     cpu_governor('ondemand')  # a crash while in standby must not leave the CPU slow for driving
     bot = Bot()
-    threading.Thread(target=rclpy.spin, args=(bot,), daemon=True).start()
+
+    def spin():
+        """ROS thread. When it ends (SIGTERM from systemctl stop/restart, or a crash) the whole process must go: else
+        the web server keeps running with a dead ROS context, holds port 8000, and the restarted one can't bind."""
+        code = 0
+        try:
+            rclpy.spin(bot)
+        except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+            pass
+        except BaseException:
+            import traceback; traceback.print_exc()
+            code = 1  # start.sh restarts it
+        finally:
+            os._exit(code)
+    threading.Thread(target=spin, daemon=True).start()
     # pictures on 8002: browsers allow ~6 connections per host:port, pictures must not starve STOP on 8000
     threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8002), H).serve_forever, daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0', 8000), H).serve_forever()
