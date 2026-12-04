@@ -138,6 +138,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
   <span class="batwrap" tabindex="0" aria-label="детали за батеријата"><span id="bat" class="badge">батерија: ?</span>
     <div class="batpop" id="batpop">се чека основата...</div></span>
   <span id="slam" class="badge" title="SLAM на компјутерот (pc/slam.sh) ја поправа грешката во одометријата; исклучено = сопствената одометрија на роботот">SLAM</span><button id="pcstart" class="badge wake" hidden title="Бара од компјутерот да ги стартува SLAM + Nav2: на неговиот екран се појавува прашање (pc/helper.sh install, еднаш, на компјутерот)">Стартувај на компјутер</button><button id="wake" class="badge wake" hidden title="Лидарот е исклучен и камерата не се користи додека е на полначот, за побрзо полнење">&#9790; Мирување &mdash; Разбуди</button>
+  <button id="anthem" class="badge wake" title="Химна „Денес над Македонија“ (музика: Тодор Скаловски), инструментал како зујалка, од звучниците на овој компјутер (тест)">&#9835; Химна</button>
   <a id="navbtn" class="navbtn" href="/drive">Режим возење</a>
 </header>
 
@@ -425,6 +426,32 @@ get('/api/classes').then(r => r.json()).then(cs => {
 }).catch(() => {});
 $('wake').onclick = () => api('wake');
 $('pcstart').onclick = () => api('pcstart');
+// shortcut: test only. The anthem's melody (voice line of the score: cantorion.org/music/3833, CC BY-SA, typeset by
+// J. Schoone) as a buzzer (square wave) on this PC's speakers. [MIDI note, beats]; 0 = rest; ties joined. Bb major, 2/4
+const ANTHEM = [[0, 1], [65, 1], [70, 1], [65, 1], [62, 1.5], [62, .5], [65, .75], [65, .25], [63, .5], [62, .5],
+  [62, 1], [60, 3], [69, 1.5], [70, .5], [72, .5], [70, .5], [69, .5], [67, .5],
+  [65, 1], [67, 1], [65, 1], [63, 1], [62, 3], [69, .75], [70, .25], [72, 1], [70, 1], [69, 1], [67, 1],
+  [67, 1], [65, 2], [65, 1], [70, 1], [65, 1], [70, 1], [72, 1],
+  [74, 3], [72, .75], [74, .25], [75, 1], [74, 1], [72, 1], [70, 1], [72, .75], [70, .25], [69, 2], [67, .75], [65, .25],
+  [69, 1], [67, 1], [65, 1], [69, 1], [70, 3], [0, 1]];
+let song = null;  // the playing AudioContext
+const anthemOff = () => { if (song) { song.close(); song = null; } $('anthem').innerHTML = '&#9835; Химна'; };
+$('anthem').onclick = () => {
+  if (song) return anthemOff();  // the same button stops it
+  const ctx = song = new AudioContext(), osc = ctx.createOscillator(), g = ctx.createGain(), beat = 60 / 88;
+  osc.type = 'square'; g.gain.value = 0; osc.connect(g).connect(ctx.destination);
+  let t = ctx.currentTime + 0.1;
+  for (const [n, b] of ANTHEM) {
+    if (n) {  // a short gap at the end of each note, so repeated notes are heard as two
+      osc.frequency.setValueAtTime(440 * 2 ** ((n - 69) / 12), t);
+      g.gain.setValueAtTime(0.08, t); g.gain.setValueAtTime(0, t + b * beat * 0.9);
+    }
+    t += b * beat;
+  }
+  osc.onended = () => { if (song === ctx) anthemOff(); };
+  osc.start(); osc.stop(t);
+  $('anthem').innerHTML = '&#9632; Стоп химна';
+};
 
 // pictures (camera, mask, maps) from port 8002, so they never use up the browser's connections to 8000 (STOP).
 // One JPEG at a time per view: the next is asked for only when the last arrived, so a slow link never piles up
