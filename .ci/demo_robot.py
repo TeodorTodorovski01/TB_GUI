@@ -122,6 +122,7 @@ class Demo(Node):
     def pub_scan(s):
         m = LaserScan(); m.header.stamp = s.get_clock().now().to_msg(); m.header.frame_id = 'rplidar_link'; n = 720
         m.angle_min, m.angle_increment, m.range_min, m.range_max = -math.pi, 2 * math.pi / n, 0.15, 12.0
+        m.angle_max = m.angle_min + m.angle_increment * (n - 1)  # SLAM checks the reading count against it
         a = m.angle_min + m.angle_increment * np.arange(n) + math.pi / 2 + s.th  # LiDAR turned 90 deg like the real one
         r = np.minimum(cast(s.x, s.y, a), ray_circle(s.x, s.y, a, *person_at(time.monotonic() - s.t0), PERSON_R))
         r = r + np.random.normal(0, 0.005, n)
