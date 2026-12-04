@@ -81,7 +81,7 @@ class Handle:
     def cancel_goal_async(s): s.cancelled = True
 n = NS(nav2=Client(), slam_on=True, slam_c0=(1.0, 0.0, math.pi / 2), pose=(0.0, 0.0, 0.0), moving=True, rev_from=None,
        get_clock=lambda: NS(now=lambda: NS(to_msg=lambda: None)), get_logger=lambda: NS(warn=lambda m: None),
-       nav2_goal=None, nav2_state=None, nav2_h=None, nav2_k=0, nav2_off=0.0, pub=NS(publish=lambda m: None), status='')
+       nav2_goal=None, nav2_state=None, nav2_h=None, nav2_k=0, nav2_off=0.0, nav2_prog=(0.0, (0.0, 0.0)), pub=NS(publish=lambda m: None), status='')
 for k in ('nav2_go', '_nav2_sent', '_nav2_done', 'nav2_cancel', 'drive'):
     setattr(n, k, types.MethodType(getattr(server.Bot, k), n))
 assert n.nav2_go(2.0, 0.0, 0.0) == 'moving' and len(sent) == 1 and not n.moving
@@ -109,4 +109,33 @@ Handle(ok=False) and sent[-1][1].fire(Handle(ok=False))  # refused
 assert n.nav2_go(3.0, 0.0, 40.0) is None
 n.slam_on, n.nav2_off = False, 0.0
 assert n.nav2_go(3.0, 0.0, 99.0) is None  # no SLAM from the PC: drives itself
-print('Nav2: failed / refused / no SLAM -> drives itself ok')
+# accepted but the robot doesn't move (Nav2 stuck in recoveries): after NAV2_STALL s it drives itself
+n.slam_on, n.nav2_state, n.nav2_goal = True, None, None
+assert n.nav2_go(4.0, 0.0, 200.0) == 'moving' and n.nav2_go(4.0, 0.0, 200.0 + server.NAV2_STALL - 1) == 'moving'
+assert n.nav2_go(4.0, 0.0, 200.0 + server.NAV2_STALL + 1) is None
+print('Nav2: failed / refused / no SLAM / stalled -> drives itself ok')
+
+# 4. detections: the PC's net first, then the camera chip, then the Pi's CPU
+import json
+clk = [100.0]
+server.time = types.SimpleNamespace(monotonic=lambda: clk[0], time=__import__('time').time, sleep=lambda s: None)
+d = NS(pcnn=(99.5, 'pc-msg'), camnn=(99.8, 'cam-msg'))
+d.ext_dets = types.MethodType(server.Bot.ext_dets, d)
+assert d.ext_dets() == ('pc', 'pc-msg')
+d.pcnn = (98.0, 'pc-msg')  # PC stale (> 1 s)
+assert d.ext_dets() == ('camera', 'cam-msg')
+d.camnn = (0.0, None)
+assert d.ext_dets() == ('cpu', None)
+print('detections: PC > camera chip > CPU ok')
+
+# 7. state for the PC's recorder
+out = []
+r = NS(homing=False, searching=True, returning=False, following=False, status='searching: driving', run='/x/run_004',
+       run_info={'name': 'run_004'}, state_pub=NS(publish=out.append))
+r.pub_state = types.MethodType(server.Bot.pub_state, r)
+r.pub_state()
+r.searching, r.run = False, None
+r.pub_state()
+a, b = json.loads(out[0].data), json.loads(out[1].data)
+assert a == {'active': True, 'what': 'searching', 'status': 'searching: driving', 'run': 'run_004'} and not b['active'], (a, b)
+print('state for the recorder ok')

@@ -29,6 +29,12 @@ Check after UI or search changes: calibrate on the ball → back off → Search 
 on /drive (IR arcs turn red, cm values drop); Undock → drive away → Find dock (IR) → docks. Undock → Follow person → follows the walking person ~1 m behind.
 Neural net mode → pick a class → Search.
 
+With the PC's SLAM + Nav2: `DEMO_DRIFT=1 .ci/demo.sh` (odometry drifts like the robot's), then `pc/slam.sh sim`
+(own container `tbslam-sim` on ROS domain 42; the robot's is `tbslam` on domain 0). The page shows "SLAM: PC";
+Search status says "driving with Nav2". `pc/slam.sh sim stop` mid-search → own driving takes over.
+Start on PC button: `pc/helper.sh install localhost` (sim) or `pc/helper.sh install` (robot), press it while SLAM is off
+→ a question on the PC's screen → Start opens a terminal with the container's log.
+
 ## Robot test procedure
 
 Deploy: `./deploy.sh <ip>` (backup, copy, restart, check), undo: `./deploy.sh <ip> --rollback`.

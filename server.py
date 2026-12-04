@@ -13,6 +13,7 @@ from geometry_msgs.msg import TwistStamped, PoseStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, BatteryState
 from std_srvs.srv import Empty
+from std_msgs.msg import String
 from irobot_create_msgs.action import Undock, Dock
 # hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
 from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector, IrOpcode
@@ -30,6 +31,7 @@ try:  # OAK-D on-camera detections (setup_oakd_nn.sh); without vision_msgs NN mo
 except ImportError:
     Detection2DArray = None
 CAM_NN_TOPIC = '/oakd/nn/detections'
+PC_NN_TOPIC = '/pc/nn/detections'  # a bigger YOLO on the PC (pc/detect.py), same format as the camera chip's
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -81,6 +83,7 @@ RESUME_GAP = 0.18 * RUN_SAVE + 1.0  # m: after a crash the robot may be this far
 FOLLOW_DIST, FOLLOW_V, FOLLOW_LOST = 1.0, 0.3, 10.0  # follow person: keep 1 m, at most 0.3 m/s, give up after 10 s
 PERSON = 1               # nn.LABELS id of 'person'
 NAV2_OFF = 30.0          # s: Nav2 failed or refused a goal -> the robot drives itself for this long
+NAV2_STALL = 20.0        # s: Nav2 "driving" but the robot hasn't moved 0.3 m -> counts as failed
 SLAM_GAP = 3.0           # s without a correction from the PC: SLAM counts as off (robot on its own odometry)
 RESUME_AT = 80           # % battery: a run that went home for a charge carries on by itself (page must be open)
 LINK_PAUSE, LINK_HOME = 2.0, 10.0  # s without the page polling: pause the search, then go home and dock
@@ -88,7 +91,7 @@ LINK_PAUSE, LINK_HOME = 2.0, 10.0  # s without the page polling: pause the searc
 FRAME_DT = 1 / 16        # s: at most ~15 frames a second (camera set to 15 fps in oakd_pro.yaml; this guards if it isn't)
 DMAP_BACK = 0.2  # drive map: robot near the bottom, this part of the map is behind it (index.html BACK: the same)
 DMAP_SPANS = (2.0, 3.0, 4.0, 6.0)  # m across the drive map (zoom buttons); each one is drawn and cached separately
-RENDER_DT = {'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
+RENDER_DT = {'raw': 0.1, 'view': 0.066, 'mask': 0.1, 'drive': 0.066, 'map': 0.2, 'dmap': 0.2}  # s between redraws, shared by all viewers
 PASS_W = 0.342 + 0.05    # m, Create3 is 34.2 cm across; openings narrower than this + 5 cm get a red line
 LIDAR_YAW = math.pi / 2  # rplidar_link is turned 90 deg left of base_link (checked with tf2_echo base_link rplidar_link)
 SAFE_DIST = 0.25         # m, LiDAR: no forward motion if anything this close in front
@@ -123,6 +126,7 @@ class Bot(Node):
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.nav2 = NavigateToPose and ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self.nav2_goal, self.nav2_state, self.nav2_h, self.nav2_k, self.nav2_off = None, None, None, 0, 0.0
+        self.nav2_prog = (0.0, (0.0, 0.0))  # (time, where) it last moved 0.3 m under Nav2
         self.last, self.moving = 0.0, False
         self.rev_from, self.drive_seen = None, 0.0  # where reversing started; last poll from an open drive page
         self.img_t = self.view_seen = 0.0  # last frame used; last time someone fetched the camera view
@@ -184,8 +188,10 @@ class Bot(Node):
         self.names = c.get('names', {})  # mode -> name of the loaded saved target (None = unsaved calibration)
         self.nnb = (0.0, [], [])  # latest NN result: (time, blobs like vision.blobs, raw detections)
         self.camnn = (0.0, None)  # latest OAK-D on-camera detections: (time, Detection2DArray)
+        self.pcnn = (0.0, None)  # latest detections from the PC's net: (time, Detection2DArray)
         if Detection2DArray:
             self.create_subscription(Detection2DArray, CAM_NN_TOPIC, self.on_camnn, 10)
+            self.create_subscription(Detection2DArray, PC_NN_TOPIC, self.on_pcnn, 10)
         self.status = 'calibrated - press Search' if self.calibrated else 'not calibrated - press Calibrate'
         threading.Thread(target=self.nn_loop, daemon=True).start()
         self.create_timer(0.1, self.search_step)
@@ -195,6 +201,8 @@ class Bot(Node):
         self.standby, self.active_t = False, 0.0  # 0: starting up on the dock sleeps at once too
         self.lidar_c = {False: self.create_client(Empty, '/stop_motor'), True: self.create_client(Empty, '/start_motor')}
         self.create_timer(2.0, self.power_step)
+        self.state_pub = self.create_publisher(String, '/tbgui/state', 1)  # the PC records while active (pc/record.py)
+        self.create_timer(1.0, self.pub_state)
         # runs (runs.py): the current run's folder, its state for the next save ('searching', 'battery' = went home to
         # charge, 'stopped'), last save; dock pose at the last undock (re-lines the map up when a run carries on)
         self.run, self.run_kind, self.run_t, self.dock_pose = None, None, 0.0, None
@@ -534,6 +542,16 @@ class Bot(Node):
             return
         self.camnn = (time.monotonic(), m)
 
+    def on_pcnn(self, m):
+        try:
+            nn.from_camera(m, 250, 250)
+        except Exception as e:
+            if self.pcnn[1] is not None:
+                self.get_logger().error(f'PC detections unreadable: {e}')
+            self.pcnn = (0.0, None)
+            return
+        self.pcnn = (time.monotonic(), m)
+
     def on_slam(self, m):
         """map -> odom from slam_toolbox on the PC (pc/slam.sh). The pose used everywhere is R * odom with
         R = C0^-1 * C: the change since SLAM came (back) - no jump when it starts, when the PC returns with a new map,
@@ -647,13 +665,22 @@ class Bot(Node):
 
     @property
     def nn_src(self):
-        """'camera' while the OAK-D's own chip sends detections (setup_oakd_nn.sh), else 'cpu'."""
-        t, m = self.camnn
-        return 'camera' if m is not None and time.monotonic() - t < 1.0 else 'cpu'
+        """Where the detections come from: 'pc' (the PC's bigger net, pc/detect.py) while it sends them, else 'camera'
+        (the OAK-D's own chip, setup_oakd_nn.sh), else 'cpu' (the Pi)."""
+        return self.ext_dets()[0]
+
+    def ext_dets(self):
+        """(source, Detection2DArray or None): the freshest outside detector, the PC first."""
+        now = time.monotonic()
+        for src, (t, m) in (('pc', self.pcnn), ('camera', self.camnn)):
+            if m is not None and now - t < 1.0:
+                return src, m
+        return 'cpu', None
 
     def cam_dets(self, f):
         """The OAK-D's latest detections for frame f, None when it sends none (not set up / stale)."""
-        return nn.from_camera(self.camnn[1], f.shape[1], f.shape[0]) if self.nn_src == 'camera' else None
+        m = self.ext_dets()[1]
+        return None if m is None else nn.from_camera(m, f.shape[1], f.shape[0])
 
     def nn_loop(self):
         """Neural net on the newest frame. On the OAK-D's chip when it sends detections (free for the Pi: every new
@@ -666,7 +693,7 @@ class Bot(Node):
             if f is None or not (nn_mode or self.following):  # follow person needs the net in colour mode too
                 time.sleep(0.2)
                 continue
-            cam = self.camnn[1]
+            cam = self.ext_dets()[1]
             try:
                 dets = self.cam_dets(f)
                 if dets is not None and cam is done:
@@ -835,6 +862,9 @@ class Bot(Node):
 
     def render(self, kind, span=6.0):
         """JPEG of the camera with a box on the target ('view'), the black/white mask ('mask') or the map ('map')."""
+        if kind == 'raw':  # the camera as it is, no drawing: the PC's neural net (pc/detect.py) reads this
+            f = self.frame
+            return None if f is None else cv2.imencode('.jpg', f, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
         if kind == 'dmap':  # driving map: robot centred, heading up, live LiDAR points, red = too narrow
             s = self.scan
             pts = s and explore.scan_points(s.ranges, s.angle_min, s.angle_increment, LIDAR_YAW, LIDAR_X)
@@ -1504,6 +1534,10 @@ class Bot(Node):
         Else 'moving' / 'arrived'. Only goals go to Nav2; look-arounds, homing, docking and follow stay ours."""
         if self.nav2 is None or not self.slam_on or now < self.nav2_off or not self.nav2.server_is_ready():
             return None
+        if self.nav2_goal is not None and math.dist(self.pose[:2], self.nav2_prog[1]) > 0.3:
+            self.nav2_prog = (now, self.pose[:2])
+        if self.nav2_goal is not None and self.nav2_state == 'moving' and now - self.nav2_prog[0] > NAV2_STALL:
+            self.nav2_state = 'failed'  # it keeps retrying (recoveries) while the robot stands still
         if self.nav2_state == 'failed':
             self.get_logger().warn(f'Nav2 failed a goal - driving myself for {NAV2_OFF:.0f} s')
             self.nav2_cancel()
@@ -1522,6 +1556,7 @@ class Bot(Node):
             g.pose.pose.position.x, g.pose.pose.position.y = mx, my
             g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(myaw / 2), math.cos(myaw / 2)
             self.nav2_goal, self.nav2_state, k = (gx, gy), 'moving', self.nav2_k
+            self.nav2_prog = (now, self.pose[:2])
             self.moving = False  # Nav2 drives now: the watchdog must not stop it (that would cancel the goal)
             self.nav2.send_goal_async(g).add_done_callback(lambda f: self._nav2_sent(f, k))
         return 'moving'
@@ -1544,6 +1579,13 @@ class Bot(Node):
         if self.nav2_h is not None:
             self.nav2_h.cancel_goal_async()
         self.nav2_goal, self.nav2_state, self.nav2_h, self.nav2_k = None, None, None, self.nav2_k + 1
+
+    def pub_state(self):
+        """1/s for the PC: what the robot is doing (pc/record.py records a bag while it searches, returns or follows)."""
+        what = 'homing' if self.homing else 'searching' if self.searching else 'returning' if self.returning else \
+            'following' if self.following else ''
+        self.state_pub.publish(String(data=json.dumps({'active': bool(what), 'what': what, 'status': self.status,
+                                                       'run': (self.run_info or {}).get('name') if self.run else None})))
 
     def watchdog(self):
         if self.moving and time.monotonic() - self.last > 0.4:
@@ -1828,7 +1870,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/follow':  # follow person (neural net on the camera chip, else the CPU)
             if bot.docked:
                 return self.reply(409, 'undock first')
-            if bot.nn_src != 'camera' and not nn.ok:
+            if bot.nn_src == 'cpu' and not nn.ok:
                 return self.reply(409, 'no neural net (camera chip not set up, models/ missing)')
             bot.start_follow()
             return self.reply(200, bot.status)

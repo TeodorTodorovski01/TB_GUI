@@ -3,3 +3,5 @@
 FROM docker.io/library/ros:jazzy-ros-base
 RUN apt-get update && apt-get install -y --no-install-recommends python3-opencv ros-jazzy-cv-bridge \
     ros-jazzy-irobot-create-msgs ros-jazzy-vision-msgs ros-jazzy-depthai-ros-msgs && rm -rf /var/lib/apt/lists/*
+# Nav2's messages (the TurtleBot 4 image ships Nav2): server.py hands goals to Nav2 on the PC when it runs
+RUN apt-get update && apt-get install -y --no-install-recommends ros-jazzy-nav2-msgs && rm -rf /var/lib/apt/lists/*

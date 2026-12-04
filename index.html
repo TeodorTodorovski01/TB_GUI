@@ -614,11 +614,11 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('tsave').disabled = !i.calibrated || i.searching;
   const L = i.light, g = L.gain;
   $('light').textContent = `Light: brightness ${L.bright}` + (L.ref && mode === 'color' ? ` (calibrated at ${Math.round(L.ref)}, thresholds \u00d7${L.k})` : '') +
-    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 neural net on ${i.nn_src === 'camera' ? 'the camera chip' : 'the Pi CPU'}` : '');
+    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 neural net on ${{pc: 'the PC', camera: 'the camera chip'}[i.nn_src] || 'the Pi CPU'}` : '');
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   const R = i.run || {}, cont = R.same && !i.searching;  // unfinished run for this target: Search carries on with it
   $('seek').disabled = i.docked !== false || i.searching || i.returning;
-  btn('follow', i.following ? 'Following... (STOP ends it)' : 'Follow person', i.docked !== false || i.searching || i.returning || i.following || !(i.nn_ok || i.nn_src === 'camera'));
+  btn('follow', i.following ? 'Following... (STOP ends it)' : 'Follow person', i.docked !== false || i.searching || i.returning || i.following || !(i.nn_ok || i.nn_src !== 'cpu'));
   $('usecls').disabled = i.searching;
   $('seek').textContent = i.seek ? 'Finding dock... (STOP ends it)' : 'Find dock (IR)' + (i.beacon ? ' \u2022 beam heard' : '');
   $('find').textContent = i.seek ? '2. Search' : i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
