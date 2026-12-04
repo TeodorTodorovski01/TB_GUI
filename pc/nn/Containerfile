@@ -1,10 +1,11 @@
 # PC side: a bigger YOLO for the robot's camera (pc/detect.py). Stage 1 exports the model to ONNX (torch + ultralytics,
-# thrown away after); stage 2 = ROS + onnxruntime + the .onnx only. MODEL: yolov8s (faster) / yolov8m / yolov8l.
+# thrown away after); stage 2 = ROS + onnxruntime + the .onnx only. MODEL: yolov8s (default) / yolov8m (better, ~3x slower).
 FROM docker.io/library/python:3.12-slim AS export
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir ultralytics onnx onnxslim
-ARG MODEL=yolov8m
+# yolov8m: ~0.9 s a frame on this PC's CPU, yolov8s ~3x faster
+ARG MODEL=yolov8s
 RUN cd /tmp && yolo export model=$MODEL.pt format=onnx imgsz=640 opset=12 && mv /tmp/$MODEL.onnx /model.onnx
 
 FROM docker.io/ros:jazzy-ros-base

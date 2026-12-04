@@ -24,7 +24,10 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Fixes from /code-review of v1.1.0 (homing keeps the run, grid edge, SLAM frame on resume) | bugs (not shipped) | no |
 | Growing map: grid moves along near its edge (no 10 m limit) | nav-maps (not shipped) | no |
 | Saved floor map (fixed walls, floor, driven floor) beside the runs, laid on a new run lined up by the dock | nav-maps (not shipped) | no |
-| Nav2 on the PC (`pc/slam.sh` starts it with SLAM): search goals + the return's last crumb go to Nav2, own driving when it is missing / fails | nav-maps (not shipped) | no (fake action server only) |
+| Nav2 on the PC (`pc/slam.sh` starts it with SLAM): search goals + the return's last crumb go to Nav2, own driving when it is missing / fails / stalls | nav-maps (not shipped) | no (simulator: completes goals, takeover works) |
+| Start on PC button + `pc/helper.py` (question on the PC's screen, starts the container) | nav-maps (not shipped) | no (simulator) |
+| Recording on the PC: a bag per search / return / follow in `~/tb_bags` (`pc/record.py`) | nav-maps (not shipped) | no (simulator) |
+| Bigger YOLO on the PC (`pc/detect.sh`, container tbnn), preferred over the camera chip | nav-maps (not shipped) | no |
 
 ## Design: nav-maps (2026-12-04)
 
@@ -40,6 +43,13 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
   without nav2_msgs on the robot, without SLAM, or for NAV2_OFF s after a failed / refused goal. Look-arounds, beacon
   homing, docking and follow stay ours.
 
+- **Recording**: server publishes `/tbgui/state` (JSON, 1/s); `pc/record.py` in the SLAM container starts
+  `ros2 bag record` (mcap, no camera unless BAG_CAMERA=1) while active, closes it with SIGINT 10 s after, keeps 30.
+- **PC detection**: `pc/detect.py` (own image: YOLOv8m exported to ONNX in a throw-away stage, onnxruntime) reads
+  `/api/frame?k=raw` (JPEG, ~5/s: less Wi-Fi than the raw ROS image) and publishes `/pc/nn/detections` in the camera
+  chip's format (COCO80 ids, 416 frame). Server: `ext_dets` picks PC > camera chip > CPU. On the 250 x 250 preview a
+  bigger model gains little; a higher-resolution camera topic is the real win (check on the robot).
+
 ## Next steps
 
 1. SSH key on the robot (`ssh-copy-id ubuntu@<ip>`).
@@ -49,6 +59,11 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 5. Last resort if the Pi still struggles: web hosting on the PC (port 9000), robot only runs ROS.
 
 ## Open bugs / risks
+
+- **Clock sync PC <-> robot** (not done): SLAM, Nav2 and bags match by timestamp; clocks apart -> "extrapolation" errors
+  that look like Nav2 bugs. Check `date` on both before the first Nav2 drive; chrony on the robot from the PC.
+- Nav2 on the real robot: untested. In the simulator it sometimes stalls turning round near the dock (no reversing);
+  NAV2_STALL / its progress checker hand back to our own driving.
 
 - **2026-12-03 robot crash**: `corrupted size vs. prev_size` (heap corruption) 2 s after STOP while the drive map
   rendered, with the single ROS thread already in. Suspect: OpenCV/numpy on shared state from web threads and the ROS

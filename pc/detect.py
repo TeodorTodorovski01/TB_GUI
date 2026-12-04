@@ -1,4 +1,4 @@
-"""On the PC: a bigger YOLO (yolov8m at 640, pc/nn/Containerfile) on the robot's camera. Pictures come as JPEG over
+"""On the PC: a bigger YOLO (yolov8s at 640, pc/nn/Containerfile) on the robot's camera. Pictures come as JPEG over
 HTTP (/api/frame?k=raw, ~5/s: far less Wi-Fi than the raw ROS image); detections go out like the OAK-D chip's
 (/pc/nn/detections: COCO80 class ids, boxes in a 416 x 416 frame), and server.py prefers them while they come."""
 import os, time, urllib.request
@@ -14,7 +14,9 @@ URL = f'http://{ROBOT}:8000/api/frame?k=raw'
 CONF, NMS, IN, OUT = 0.25, 0.45, 640, 416  # OUT: the frame server.py's nn.from_camera expects (CAM_NN_SIZE)
 HZ = float(os.environ.get('DETECT_HZ', '5'))
 
-sess = ort.InferenceSession('/model.onnx', providers=['CPUExecutionProvider'])
+opt = ort.SessionOptions()
+opt.intra_op_num_threads = int(os.environ.get('DETECT_THREADS', '4'))  # leaves the CPU to SLAM + Nav2
+sess = ort.InferenceSession('/model.onnx', opt, providers=['CPUExecutionProvider'])
 inp = sess.get_inputs()[0].name
 
 
