@@ -28,6 +28,7 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Start on PC button + `pc/helper.py` (question on the PC's screen, starts the container) | nav-maps (not shipped) | no (simulator) |
 | Recording on the PC: a bag per search / return / follow in `~/tb_bags` (`pc/record.py`) | nav-maps (not shipped) | no (simulator) |
 | Bigger YOLO on the PC (`pc/detect.sh`, container tbnn), preferred over the camera chip | nav-maps (not shipped) | no |
+| Web UI in Macedonian (Cyrillic, `lang="mk"`) + flag of North Macedonia in the header (1:2, sun disc 1/7 of the length, #D82126 / #F8E92E). Server messages and the 80 YOLO class names are translated in the page (`tr()`, `CLS` in index.html); server.py stays English, an unknown message shows in English | legal (not shipped) | no (simulator: both pages checked) |
 
 ## Design: nav-maps (2026-12-04)
 

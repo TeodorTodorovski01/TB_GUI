@@ -35,6 +35,9 @@ Search status says "driving with Nav2". `pc/slam.sh sim stop` mid-search → own
 Start on PC button: `pc/helper.sh install localhost` (sim) or `pc/helper.sh install` (robot), press it while SLAM is off
 → a question on the PC's screen → Start opens a terminal with the container's log.
 
+Macedonian page (branch legal): a new server.py message needs a line in `MK` / `RE` in index.html, else it shows in English.
+Check: copy the `const CLS` .. `const tr` block into node and run `tr()` on the message.
+
 ## Robot test procedure
 
 Deploy: `./deploy.sh <ip>` (backup, copy, restart, check), undo: `./deploy.sh <ip> --rollback`.

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>TurtleBot 4</title>
+<html lang="mk"><head><meta charset="utf-8"><title>TurtleBot 4</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 *{box-sizing:border-box}
@@ -101,7 +101,7 @@ body.nn .only-color, body:not(.nn) .only-nn{display:none}
 body.drivemode{max-width:1280px}
 body.drivemode .views, body.drivemode .cards{display:none}  /* drive panel hidden: the keyboard still uses its buttons */
 body.drivemode #dmapcol{display:block;max-width:600px;width:100%;margin:10px auto 0}
-.drow button{flex:1;font-size:14px;padding:8px 6px}
+.drow{flex-wrap:wrap}.drow button{flex:1 1 30%;font-size:14px;padding:8px 6px}
 body.drivemode #dview{display:grid;grid-template-columns:110px minmax(0,600px) 110px;gap:8px;justify-content:center}
 body.drivemode main{display:flex;flex-direction:column}
 body.drivemode #stop{order:-1}  /* STOP above the video */
@@ -127,17 +127,18 @@ body.drivemode #stop{order:-1}  /* STOP above the video */
 .hz{border-radius:6px;padding:6px;font-size:13px;font-weight:bold;text-align:center;background:#1b1b1b;color:#555}
 .hz.on{background:#c62828;color:#fff}
 .dnote{font-size:13px;color:#aaa;margin:4px 0 0}
+.flag{height:18px;width:36px;vertical-align:-2px;margin-right:8px}
 h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
 </style></head><body>
 
 <header>
-  <h1>TurtleBot 4 <small id="ver" title="branch @ commit running on the robot"></small></h1>
-  <span id="link" class="badge">connecting...</span>
-  <span id="dk" class="badge">dock: ?</span>
-  <span class="batwrap" tabindex="0" aria-label="battery details"><span id="bat" class="badge">battery: ?</span>
-    <div class="batpop" id="batpop">waiting for the base...</div></span>
-  <span id="slam" class="badge" title="SLAM on the PC (pc/slam.sh) corrects the odometry drift; off = the robot's own odometry">SLAM</span><button id="pcstart" class="badge wake" hidden title="Asks the PC to start SLAM + Nav2: a question pops up on its screen (pc/helper.sh install, once, on the PC)">Start on PC</button><button id="wake" class="badge wake" hidden title="LiDAR off and camera not used while docked, so it charges faster">&#9790; Standby &mdash; Wake</button>
-  <a id="navbtn" class="navbtn" href="/drive">Drive mode</a>
+  <h1><svg class="flag" viewBox="-140 -70 280 140" role="img" aria-label="Знаме на Република Северна Македонија"><title>Знаме на Република Северна Македонија</title><path fill="#d82126" d="M-140-70h280v140h-280z"/><path fill="#f8e92e" d="M-140 14v-28l280 28v-28zM-14-70h28L0-15zM14 70h-28L0 15zM-140-70h42L12.86 7.72zM-140 70h42L12.86-7.72zM140-70h-42L-12.86 7.72zM140 70h-42L-12.86-7.72z"/><circle r="25" fill="#d82126"/><circle r="20" fill="#f8e92e"/></svg>TurtleBot 4 <small id="ver" title="гранка @ верзија што работи на роботот"></small></h1>
+  <span id="link" class="badge">поврзување...</span>
+  <span id="dk" class="badge">полнач: ?</span>
+  <span class="batwrap" tabindex="0" aria-label="детали за батеријата"><span id="bat" class="badge">батерија: ?</span>
+    <div class="batpop" id="batpop">се чека основата...</div></span>
+  <span id="slam" class="badge" title="SLAM на компјутерот (pc/slam.sh) ја поправа грешката во одометријата; исклучено = сопствената одометрија на роботот">SLAM</span><button id="pcstart" class="badge wake" hidden title="Бара од компјутерот да ги стартува SLAM + Nav2: на неговиот екран се појавува прашање (pc/helper.sh install, еднаш, на компјутерот)">Стартувај на компјутер</button><button id="wake" class="badge wake" hidden title="Лидарот е исклучен и камерата не се користи додека е на полначот, за побрзо полнење">&#9790; Мирување &mdash; Разбуди</button>
+  <a id="navbtn" class="navbtn" href="/drive">Режим возење</a>
 </header>
 
 <div id="st">...</div>
@@ -145,88 +146,88 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
 <main>
 <section id="dview">
   <div class="dside" id="irl"></div>
-  <div class="dmain"><img id="dcam" alt="camera, red line = gap too narrow for the robot">
-    <p class="dnote" style="color:#fa0">Reverse is unlimited on this page: the robot has <b>no cliff sensors at the back</b> - look behind it.
-      Elsewhere (main page, search) reversing stops after 10 cm until it drives forward.</p></div>
+  <div class="dmain"><img id="dcam" alt="камера, црвена линија = премногу тесен премин за роботот">
+    <p class="dnote" style="color:#fa0">Возењето наназад е неограничено на оваа страница: роботот <b>нема сензори за раб одзади</b> - погледнете зад него.
+      На другите места (главна страница, барање) возењето наназад запира по 10 см сè додека не тргне напред.</p></div>
   <div class="dside" id="irr"></div>
 </section>
 <section id="dmapcol">
-    <div id="dmapbox"><img id="dmap" alt="LiDAR map, robot near the bottom facing up"><svg id="hud" aria-hidden="true"></svg>
+    <div id="dmapbox"><img id="dmap" alt="лидар мапа, роботот долу, свртен нагоре"><svg id="hud" aria-hidden="true"></svg>
       <div id="zoom"></div></div>
-    <div class="row drow"><button data-for="dockbtn">Undock</button><button data-for="sleep">&#9790; Sleep</button>
-      <button data-for="home">&#8962; Return to dock</button><button data-for="seek">Find dock (IR)</button><button data-for="follow">Follow person</button>
-      <button data-for="clearmap">Clear map</button></div>
-    <p class="dnote">Drive with the keyboard: hold <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = STOP,
-      <b>W</b>/<b>S</b> drive speed, <b>E</b>/<b>Q</b> turn speed (<span id="dspd"></span>).</p>
-    <p class="dnote">Map: robot to scale near the bottom facing up (a fifth of the map is behind it), IR sensors to scale: faint = what each one can see (30 cm),
-      coloured up to the bright arc = distance to the thing (green &gt; 20 cm, yellow, orange, red &lt; 5 cm), rings 0.5 / 1 / 2 m, orange = LiDAR now, white = walls, grey = floor,
-      green = checked by the camera (search), green line = path, yellow = breadcrumbs,
-      <b style="color:#f44">red line</b> = gap narrower than the robot + 5 cm (<span id="ngaps">0</span> now).</p>
+    <div class="row drow"><button data-for="dockbtn">Тргни од полнач</button><button data-for="sleep">&#9790; Заспи</button>
+      <button data-for="home">&#8962; Назад до полначот</button><button data-for="seek">Најди полнач (ИЦ)</button><button data-for="follow">Следи личност</button>
+      <button data-for="clearmap">Избриши мапа</button></div>
+    <p class="dnote">Возење со тастатура: држете <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = СТОП,
+      <b>W</b>/<b>S</b> брзина на возење, <b>E</b>/<b>Q</b> брзина на вртење (<span id="dspd"></span>).</p>
+    <p class="dnote">Мапа: роботот во размер долу, свртен нагоре (петтина од мапата е зад него), ИЦ сензорите во размер: бледо = што гледа секој (30 см),
+      обоено до светлиот лак = растојание до предметот (зелено &gt; 20 см, жолто, портокалово, црвено &lt; 5 см), кругови 0,5 / 1 / 2 м, портокалово = лидарот сега, бело = ѕидови, сиво = под,
+      зелено = проверено со камерата (барање), зелена линија = пат, жолто = трошки,
+      <b style="color:#f44">црвена линија</b> = премин потесен од роботот + 5 см (<span id="ngaps">0</span> сега).</p>
 </section>
 <div class="views">
-  <div class="view"><img id="cam" alt="camera"><div id="box"></div><span>Camera</span></div>
-  <div class="view" id="mview"><img id="mask" alt="mask"><span>Mask (white = target)</span></div>
-  <div class="view"><img id="map" alt="map"><span>Map 8&times;8 m: green = camera checked, grey = floor, blue = driven, white = fixed obstacle, orange = passing (fades), yellow = trail, green line = path</span></div>
+  <div class="view"><img id="cam" alt="камера"><div id="box"></div><span>Камера</span></div>
+  <div class="view" id="mview"><img id="mask" alt="маска"><span>Маска (бело = цел)</span></div>
+  <div class="view"><img id="map" alt="мапа"><span>Мапа 8&times;8 м: зелено = проверено со камерата, сиво = под, сино = поминато, бело = непомрдлива пречка, портокалово = минлива (бледее), жолто = трага, зелена линија = пат</span></div>
 </div>
 
-<button id="stop">STOP</button>
+<button id="stop">СТОП</button>
 
 <div class="cards">
   <div class="card" id="drivecard">
-    <h2>Drive</h2>
+    <h2>Возење</h2>
     <div class="pad">
-      <span></span><button data-x="1" data-z="0" aria-label="forward">&#8593;</button><span></span>
-      <button data-x="0" data-z="1" aria-label="turn left">&#8634;</button>
-      <button id="padstop" aria-label="stop">&#9632;</button>
-      <button data-x="0" data-z="-1" aria-label="turn right">&#8635;</button>
-      <span></span><button data-x="-0.5" data-z="0" aria-label="back">&#8595;</button><span></span>
+      <span></span><button data-x="1" data-z="0" aria-label="напред">&#8593;</button><span></span>
+      <button data-x="0" data-z="1" aria-label="сврти лево">&#8634;</button>
+      <button id="padstop" aria-label="стоп">&#9632;</button>
+      <button data-x="0" data-z="-1" aria-label="сврти десно">&#8635;</button>
+      <span></span><button data-x="-0.5" data-z="0" aria-label="назад">&#8595;</button><span></span>
     </div>
     <div class="speeds">
-      <span>Drive</span><output id="lin"></output><button id="lin-" aria-label="slower">&minus;</button><button id="lin+" aria-label="faster">+</button>
-      <span>Turn</span><output id="turn"></output><button id="turn-" aria-label="turn slower">&minus;</button><button id="turn+" aria-label="turn faster">+</button>
+      <span>Возење</span><output id="lin"></output><button id="lin-" aria-label="побавно">&minus;</button><button id="lin+" aria-label="побрзо">+</button>
+      <span>Вртење</span><output id="turn"></output><button id="turn-" aria-label="вртење побавно">&minus;</button><button id="turn+" aria-label="вртење побрзо">+</button>
     </div>
-    <p class="hint">Hold an arrow (or keyboard <b>&#8592; &#8593; &#8594; &#8595;</b>) to drive. Release to stop. <b>Space</b> or <b>Esc</b> = STOP.
-      <b>W</b>/<b>S</b> drive speed up/down, <b>E</b>/<b>Q</b> turn speed up/down. Search uses its own fixed speed.</p>
-    <div class="row"><button id="dockbtn">Undock</button>
-      <button id="sleep" title="Sleep: standby where it stands, as on the dock (LiDAR off, camera not used). Wake, or any drive, wakes it">&#9790; Sleep</button></div>
-    <div class="row"><button id="home" title="Follow the breadcrumb trail back, then dock">&#8962; Return to dock</button>
-      <button id="seek" title="Search the room for the dock's IR beacon (like Search, no camera needed), drive to it and dock.
-The camera picture gets a dark blue band at the bottom while the beacon is heard.">Find dock (IR)</button></div>
-    <div class="row"><button id="follow" title="Neural net finds a person; the robot turns to keep them centred and stays about 1 m behind.
-Lost for 10 s: stops. STOP or any drive key ends it.">Follow person</button></div>
-    <div class="row"><button id="vid">Reset video</button><button id="clearmap">Clear map</button></div>
+    <p class="hint">Држете стрелка (или <b>&#8592; &#8593; &#8594; &#8595;</b> на тастатурата) за возење. Пуштете за да запре. <b>Space</b> или <b>Esc</b> = СТОП.
+      <b>W</b>/<b>S</b> брзина на возење горе/долу, <b>E</b>/<b>Q</b> брзина на вртење горе/долу. Барањето има своја фиксна брзина.</p>
+    <div class="row"><button id="dockbtn">Тргни од полнач</button>
+      <button id="sleep" title="Заспи: мирување таму каде што стои, како на полначот (лидарот исклучен, камерата не се користи). Го буди Разбуди или кое било возење">&#9790; Заспи</button></div>
+    <div class="row"><button id="home" title="Се враќа по трагата од трошки, потоа се приклучува на полначот">&#8962; Назад до полначот</button>
+      <button id="seek" title="Ја пребарува собата за ИЦ сигналот од полначот (како Барај, без камера), вози до него и се приклучува.
+Сликата од камерата добива темносина лента долу додека се фаќа сигналот.">Најди полнач (ИЦ)</button></div>
+    <div class="row"><button id="follow" title="Невронската мрежа наоѓа личност; роботот се врти да ја држи во средина и останува околу 1 м зад неа.
+Изгубена 10 с: запира. СТОП или кое било копче за возење го завршува.">Следи личност</button></div>
+    <div class="row"><button id="vid">Ресетирај видео</button><button id="clearmap">Избриши мапа</button></div>
   </div>
 
   <div class="card" id="findcard">
-    <h2>Find object <span class="hint" id="tgt"></span></h2>
-    <div class="seg" id="modes"><button data-m="color">Colour</button><button data-m="nn">Neural net</button></div>
-    <div class="row only-nn"><select id="nncls" style="flex:1" title="One of the 80 things the neural net already knows"></select>
-      <button id="usecls" title="Search for any object of this class - no calibration shots needed">Use this class</button></div>
-    <button id="cal" style="width:100%">1. Calibrate (or load a saved target below)</button>
+    <h2>Најди предмет <span class="hint" id="tgt"></span></h2>
+    <div class="seg" id="modes"><button data-m="color">Боја</button><button data-m="nn">Невронска мрежа</button></div>
+    <div class="row only-nn"><select id="nncls" style="flex:1" title="Една од 80-те работи што невронската мрежа веќе ги знае"></select>
+      <button id="usecls" title="Бара кој било предмет од овој вид - не треба калибрирање">Користи го овој вид</button></div>
+    <button id="cal" style="width:100%">1. Калибрирај (или вчитај зачувана цел подолу)</button>
     <div id="calpanel">
-      <p class="hint only-nn">Put the object inside the <b style="color:#3f3">green square</b>. The neural net knows
-        80 everyday things (sports ball, orange, apple, bottle, cup, ...): <b style="color:#4af">blue boxes</b> show what it
-        recognises. Take 4 shots from different sides; it also learns the object's colours so it picks <i>your</i> one.
-        On the video: <b style="color:#f44">red</b> = target, <b style="color:#fa0">orange</b> = another match,
-        <b style="color:#aaa">grey</b> = right kind of object, wrong colours. Small or far objects: use Colour mode.</p>
-      <p class="hint only-color">Put the object inside the <b style="color:#3f3">green square</b> so it fills it.
-        Keep the <b>whole object</b> on screen (its shape is learned too).
-        Take 4 shots: near, far, from the side, other light. The mask should show the object white.
-        On the video: <b style="color:#f44">red</b> = target, <b style="color:#fa0">orange</b> = another match,
-        <b style="color:#aaa">grey</b> = right colour, wrong shape.</p>
+      <p class="hint only-nn">Ставете го предметот во <b style="color:#3f3">зелениот квадрат</b>. Невронската мрежа знае
+        80 секојдневни работи (спортска топка, портокал, јаболко, шише, шолја, ...): <b style="color:#4af">сините рамки</b> покажуваат што
+        препознава. Направете 4 снимки од различни страни; ги учи и боите на предметот за да го избере <i>вашиот</i>.
+        На видеото: <b style="color:#f44">црвено</b> = цел, <b style="color:#fa0">портокалово</b> = друго совпаѓање,
+        <b style="color:#aaa">сиво</b> = вистински вид предмет, погрешни бои. Мали или далечни предмети: користете Боја.</p>
+      <p class="hint only-color">Ставете го предметот во <b style="color:#3f3">зелениот квадрат</b> за да го пополни.
+        Држете го <b>целиот предмет</b> на екранот (се учи и неговиот облик).
+        Направете 4 снимки: блиску, далеку, од страна, друго светло. Маската треба да го покаже предметот бел.
+        На видеото: <b style="color:#f44">црвено</b> = цел, <b style="color:#fa0">портокалово</b> = друго совпаѓање,
+        <b style="color:#aaa">сиво</b> = вистинска боја, погрешен облик.</p>
       <div class="dots" id="dots">&#9675;&#9675;&#9675;&#9675;</div>
-      <p class="hint"><b>W A S D</b> move the green square, <b>Q</b> / <b>E</b> make it bigger / smaller; the arrows
-        still drive (no reverse limit while calibrating, to back away from the object).</p>
-      <div class="row"><button id="cap">Capture</button><button id="rst">Start over</button></div>
+      <p class="hint"><b>W A S D</b> го поместуваат зелениот квадрат, <b>Q</b> / <b>E</b> го прават поголем / помал; стрелките
+        и понатаму возат (без ограничување наназад при калибрирање, за да се оддалечи од предметот).</p>
+      <div class="row"><button id="cap">Сними</button><button id="rst">Почни одново</button></div>
       <div id="tune" hidden></div>
     </div>
-    <div class="row"><button id="find" disabled>2. Search</button><button id="newrun" hidden title="Forget the unfinished run and start a fresh search">New run</button></div>
-    <p class="hint" id="findhint">Calibrate first.</p>
-    <p class="hint" id="light" title="Camera runs auto exposure + auto white balance; the robot measures the result and adapts"></p>
+    <div class="row"><button id="find" disabled>2. Барај</button><button id="newrun" hidden title="Заборави ја недовршената тура и почни ново барање">Нова тура</button></div>
+    <p class="hint" id="findhint">Прво калибрирај.</p>
+    <p class="hint" id="light" title="Камерата работи со автоматска експозиција + автоматско бело; роботот го мери резултатот и се прилагодува"></p>
     <div id="saved">
-      <div class="row"><input id="tname" maxlength="40" placeholder="Name it, e.g. orange ball" aria-label="target name"><button id="tsave">Save</button></div>
-      <h3>Colour targets</h3><table id="tb_color"></table>
-      <h3>Neural-net targets</h3><table id="tb_nn"></table>
+      <div class="row"><input id="tname" maxlength="40" placeholder="Именувај ја, на пр. портокалова топка" aria-label="име на целта"><button id="tsave">Зачувај</button></div>
+      <h3>Цели по боја</h3><table id="tb_color"></table>
+      <h3>Цели за невронска мрежа</h3><table id="tb_nn"></table>
     </div>
   </div>
 </div>
@@ -234,7 +235,106 @@ Lost for 10 s: stops. STOP or any drive key ends it.">Follow person</button></di
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const say = t => $('st').textContent = t;
+// Macedonian (Закон за употреба на јазиците: македонски јазик, кирилско писмо). The robot (server.py) speaks English:
+// its messages are turned into Macedonian here. tr(): whole message, else each ' - ' part; unknown text stays as it is
+const CLS = {'person': 'личност', 'bicycle': 'велосипед', 'car': 'автомобил', 'motorcycle': 'мотор', 'airplane': 'авион',
+  'bus': 'автобус', 'train': 'воз', 'truck': 'камион', 'boat': 'чамец', 'traffic light': 'семафор', 'fire hydrant': 'хидрант',
+  'stop sign': 'знак стоп', 'parking meter': 'паркинг-автомат', 'bench': 'клупа', 'bird': 'птица', 'cat': 'мачка', 'dog': 'куче',
+  'horse': 'коњ', 'sheep': 'овца', 'cow': 'крава', 'elephant': 'слон', 'bear': 'мечка', 'zebra': 'зебра', 'giraffe': 'жирафа',
+  'backpack': 'ранец', 'umbrella': 'чадор', 'handbag': 'рачна торба', 'tie': 'вратоврска', 'suitcase': 'куфер',
+  'frisbee': 'фризби', 'skis': 'скии', 'snowboard': 'сноуборд', 'sports ball': 'спортска топка', 'kite': 'змеј',
+  'baseball bat': 'бејзбол палка', 'baseball glove': 'бејзбол ракавица', 'skateboard': 'скејтборд', 'surfboard': 'даска за сурфање',
+  'tennis racket': 'тениски рекет', 'bottle': 'шише', 'wine glass': 'чаша за вино', 'cup': 'шолја', 'fork': 'вилушка',
+  'knife': 'нож', 'spoon': 'лажица', 'bowl': 'сад', 'banana': 'банана', 'apple': 'јаболко', 'sandwich': 'сендвич',
+  'orange': 'портокал', 'broccoli': 'брокула', 'carrot': 'морков', 'hot dog': 'хот-дог', 'pizza': 'пица', 'donut': 'крофна',
+  'cake': 'торта', 'chair': 'стол', 'couch': 'кауч', 'potted plant': 'саксиско растение', 'bed': 'кревет',
+  'dining table': 'трпезариска маса', 'toilet': 'тоалет', 'tv': 'телевизор', 'laptop': 'лаптоп', 'mouse': 'глушец',
+  'remote': 'далечински', 'keyboard': 'тастатура', 'cell phone': 'мобилен телефон', 'microwave': 'микробранова',
+  'oven': 'рерна', 'toaster': 'тостер', 'sink': 'мијалник', 'refrigerator': 'фрижидер', 'book': 'книга', 'clock': 'часовник',
+  'vase': 'вазна', 'scissors': 'ножици', 'teddy bear': 'плишано мече', 'hair drier': 'фен за коса', 'toothbrush': 'четка за заби'};
+const cls = n => n.split(' / ').map(c => CLS[c] || c).join(' / ');  // nn.name(): 'cup / bottle'
+const run = r => r.replace(/^run_/, 'тура ');
+const WAIT = 'чека камера / лидар / одометрија', NODATA = 'нема податоци од камерата/лидарот/одометријата';
+const MK = {
+  'not calibrated': 'не е калибриран', 'calibrated': 'калибриран', 'press Calibrate': 'притисни Калибрирај',
+  'press Search': 'притисни Барај', 'calibrated (colour + shape)': 'калибриран (боја + облик)',
+  'calibrated (colour only: object was never fully in view, shape skipped)': 'калибриран (само боја: предметот никогаш не беше цел на екранот, обликот е прескокнат)',
+  'woke up': 'разбуден', 'LiDAR spinning up (a few seconds)': 'лидарот се вклучува (неколку секунди)',
+  'standby: LiDAR off, camera not used, so it charges faster': 'мирување: лидарот е исклучен, камерата не се користи, за побрзо полнење',
+  'press Wake, or just Undock / Calibrate': 'притисни Разбуди, или само Тргни од полнач / Калибрирај',
+  'asleep: LiDAR off, camera not used': 'спие: лидарот е исклучен, камерата не се користи', 'press Wake, or drive': 'притисни Разбуди или вози',
+  'wheel dropped (lifted?)': 'тркалото пропадна (подигнат?)', 'stopped': 'запрен', 'STOPPED': 'ЗАПРЕН',
+  'STOPPED (robot busy: the rest follows)': 'ЗАПРЕН (роботот е зафатен: остатокот следи)',
+  'bumped 4 times on the way home': 'удри 4 пати на патот до полначот', 'stopped, drive it manually': 'запрен, возете го рачно',
+  'bump/cliff': 'удар/раб', 'backing off': 'се повлекува', 'robot lifted': 'роботот е подигнат', 'no camera image': 'нема слика од камерата',
+  'no clear colour in the green square': 'нема јасна боја во зелениот квадрат', 'move the object closer so it fills it': 'приближете го предметот за да го пополни',
+  'going home to dock': 'се враќа до полначот', 'no connection to the page and no trail home': 'нема врска со страницата и нема трага до полначот',
+  'no LiDAR/odometry data': 'нема податоци од лидарот/одометријата', 'bumped': 'удри', 're-planned the way home': 'патот до полначот е испланиран одново',
+  'dock beacon heard': 'ИЦ сигналот од полначот е фатен', 'homing on it': 'вози кон него',
+  'no way home found for 40 s': 'нема пат до полначот 40 с', 'looking for the dock beacon instead': 'наместо тоа го бара ИЦ сигналот од полначот',
+  'back where the dock should be, but it is not here (odometry drift)': 'стигна каде што треба да е полначот, но го нема (грешка во одометријата)',
+  'looking for its IR beacon': 'го бара неговиот ИЦ сигнал', 'returning: facing the dock': 'враќање: се свртува кон полначот',
+  'home': 'дома', 'docking...': 'се приклучува на полначот...', 'home, but the dock action is not available': 'дома, но приклучувањето не е достапно',
+  'searching: waiting for camera / LiDAR / odometry': 'барање: ' + WAIT, 'follow: waiting for camera / LiDAR / odometry': 'следење: ' + WAIT,
+  'no camera/LiDAR/odometry data': NODATA, 'battery low': 'слаба батерија', 'returning to dock by the breadcrumbs': 'се враќа до полначот по трошките',
+  'found it': 'најден', 'follow: looking for a person': 'следење: бара личност',
+  'stopped following, returning to dock': 'престана да следи, се враќа до полначот', 'stopped following': 'престана да следи',
+  'dock found': 'полначот е најден', 'dock found, but the dock action is not available': 'полначот е најден, но приклучувањето не е достапно',
+  'dock beam ahead': 'ИЦ сигналот е напред', 'driving to it': 'вози кон него', 'driving to it (way blocked)': 'вози кон него (патот е блокиран)',
+  'dock beam heard': 'ИЦ сигналот е фатен', 'turning to find it': 'се врти да го најде',
+  'reached the edge of the map (about 10 m from the start)': 'стигна до работ на мапата (околу 10 м од почетокот)',
+  'drive it back and press Search to carry on': 'вратете го и притиснете Барај за да продолжи',
+  'looked everywhere it can reach for the dock beacon, not heard': 'го бараше ИЦ сигналот насекаде каде што може да стигне, не е фатен',
+  'stopped, drive it to the dock': 'запрен, возете го до полначот', 'searched everywhere it can reach': 'пребара насекаде каде што може да стигне',
+  'not found': 'не е најден', 'not found, returning to dock': 'не е најден, се враќа до полначот',
+  'searching: way blocked, waiting a moment': 'барање: патот е блокиран, чека малку', 'searching: driving with Nav2': 'барање: вози со Nav2',
+  'shots cleared': 'снимките се избришани', 'returning to dock...': 'се враќа до полначот...',
+  'neural-net mode': 'режим невронска мрежа', 'colour mode': 'режим боја', 'calibrate or load a saved target': 'калибрирај или вчитај зачувана цел',
+  'map cleared': 'мапата е избришана', 'undocking...': 'тргнува од полначот...', 'undock not available': 'тргнувањето од полначот не е достапно',
+  'dock not available': 'приклучувањето не е достапно', 'calibrate first': 'прво калибрирај', 'stop the search first': 'прво запри го барањето',
+  'type a name first': 'прво напиши име', 'undock first': 'прво тргни од полначот', 'no odometry yet': 'сè уште нема одометрија',
+  'already docked': 'веќе е на полначот', 'no breadcrumb trail (undock first)': 'нема трага од трошки (прво тргни од полначот)',
+  'neural-net model missing (models/)': 'недостасува моделот на невронската мрежа (models/)',
+  'no neural net (camera chip not set up, models/ missing)': 'нема невронска мрежа (чипот на камерата не е подесен, models/ недостасува)',
+  'bad mode': 'погрешен режим', 'no such target': 'нема таква цел', 'no picture yet': 'сè уште нема слика', 'unknown picture': 'непозната слика',
+  'asked the PC': 'побарано од компјутерот', 'answer the question on its screen (pc/helper.sh install, once, on the PC)':
+    'одговорете на прашањето на неговиот екран (pc/helper.sh install, еднаш, на компјутерот)',
+  'drive back there and press Carry on, or press New run': 'вратете го таму и притиснете Продолжи, или Нова тура',
+  'drive forward, or use Drive mode to back up further': 'возете напред, или користете Режим возење за подалеку наназад',
+  'name it and Save, or press Search': 'именувајте ја и Зачувај, или притиснете Барај',
+  'No connection to the robot': 'Нема врска со роботот'};
+const RE = [  // [pattern, Macedonian]: $1.. = the numbers / names in the message
+  [/^searching\.\.\. \(run_(\d+), saved on (\S+?)( only - no USB stick)?\)$/, (m, r, w, o) => `барање... (тура ${r}, зачувано на ${w}${o ? ' само - нема USB стик' : ''})`],
+  [/^saved "(.*)" \((neural net|colour)\)$/, (m, n, k) => `зачувано „${n}“ (${k === 'colour' ? 'боја' : 'невронска мрежа'})`],
+  [/^loaded "(.*)" - press Search$/, 'вчитано „$1“ - притисни Барај'], [/^deleted "(.*)"$/, 'избришано „$1“'],
+  [/^robot busy, try again \((.*)\)$/, 'роботот е зафатен, обиди се пак ($1)'], [/^bad request: (.*)$/, 'погрешно барање: $1'],
+  [/^carrying on with (run_\d+) \((\d+) look-around spots done\)$/, (m, r, n) => `продолжува со ${run(r)} (${n} места разгледани)`],
+  [/^(run_\d+) was saved ([\d.]+) m from here \(base restarted\?\)$/, (m, r, d) => `${run(r)} е зачувана ${d} м оттука (основата е рестартирана?)`],
+  [/^charged to (\d+) %$/, 'наполнет до $1 %'],
+  [/^carrying on with (run_\d+) in (\d+) s \(STOP cancels\)$/, (m, r, n) => `продолжува со ${run(r)} за ${n} с (СТОП откажува)`],
+  [/^undocking to carry on with (run_\d+)$/, (m, r) => `тргнува од полначот за да продолжи со ${run(r)}`],
+  [/^no connection to the page for (\d+) s$/, 'нема врска со страницата $1 с'],
+  [/^paused: lost the connection to the page$/, 'паузирано: изгубена врска со страницата'],
+  [/^goes home to dock after (\d+) s$/, 'се враќа до полначот по $1 с'],
+  [/^returning with Nav2: ([\d.]+) m to go$/, 'враќање со Nav2: уште $1 м'],
+  [/^returning: way ahead blocked, looking for another \((\d+)\)$/, 'враќање: патот напред е блокиран, бара друг ($1)'],
+  [/^returning \((\d+)\)$/, 'враќање ($1)'], [/^returning: turning \((\d+)\)$/, 'враќање: се врти ($1)'],
+  [/^returning to dock, carries on at (\d+) %$/, 'се враќа до полначот, продолжува на $1 %'],
+  [/^found it \((\d+) cm away\)$/, 'најден ($1 см подалеку)'], [/^driving to target(?: \((\d+) cm\))?$/, (m, d) => 'вози кон целта' + (d ? ` (${d} см)` : '')],
+  [/^follow: going to where the person was last seen \((\d+) s\)$/, 'следење: оди каде што личноста последно беше видена ($1 с)'],
+  [/^follow: no person seen in (\d+) s$/, 'следење: не е видена личност $1 с'], [/^follow: lost the person for (\d+) s$/, 'следење: личноста е изгубена $1 с'],
+  [/^follow: looking for the person(?: \((\d+) s\))?$/, (m, t) => 'следење: ја бара личноста' + (t ? ` (${t} с)` : '')],
+  [/^following the person(?: \(([\d.]+) m\))?$/, (m, d) => 'ја следи личноста' + (d ? ` (${d} м)` : '')],
+  [/^going around \(([\d.]+) m\)$/, 'заобиколува ($1 м)'],
+  [/^searching: looking around \((\d+)\/(\d+)(, holding still)?\)$/, (m, k, n, h) => `барање: разгледува (${k}/${n}${h ? ', стои мирно' : ''})`],
+  [/^searching: going to look at ([\d.]+) m² not checked yet$/, 'барање: оди да погледне $1 м² што не се проверени'],
+  [/^searching: driving \((\d+) waypoints left\)$/, 'барање: вози (уште $1 точки)'],
+  [/^reverse limit \((\d+) cm\)$/, 'граница наназад ($1 см)'], [/^shot (\d+)\/(\d+) taken$/, 'снимка $1/$2 направена'],
+  [/^it sees: (.+)$/, (m, n) => 'гледа: ' + cls(n)], [/^calibrated: (.+) \+ its colours$/, (m, n) => `калибриран: ${cls(n)} + неговите бои`],
+  [/^looking for: any ([^-]+)$/, (m, n) => 'бара: кој било ' + cls(n)]];
+const part = p => { if (MK[p]) return MK[p]; const e = RE.find(([r]) => r.test(p)); return e ? p.replace(...e) : p; };
+const tr = t => t == null ? t : RE.some(([r]) => r.test(t)) || MK[t] ? part(t) : t.split(' - ').map(part).join(' - ');
+const say = t => $('st').textContent = tr(t);
 // every request gives up after 2.5 s: on bad Wi-Fi hung requests would otherwise pile up and use all the
 // browser's connections to the robot, and then STOP couldn't get through
 const get = url => fetch(url, {signal: AbortSignal.timeout(2500), cache: 'no-store'});
@@ -248,8 +348,8 @@ const LIN = [0.05, 0.3, 0.05], TURN = [0.2, 1.0, 0.1];  // min, max, step
 let spd = {lin: 0.1, turn: 0.5};
 try { spd = {...spd, ...JSON.parse(localStorage.getItem('tb_speed'))}; } catch (e) {}
 const showSpd = () => {
-  $('lin').textContent = spd.lin.toFixed(2) + ' m/s';
-  $('turn').textContent = spd.turn.toFixed(1) + ' rad/s';
+  $('lin').textContent = spd.lin.toFixed(2) + ' м/с';
+  $('turn').textContent = spd.turn.toFixed(1) + ' рад/с';
   try { localStorage.setItem('tb_speed', JSON.stringify(spd)); } catch (e) {}
 };
 const bump = (k, [lo, hi, st], dir) => { spd[k] = Math.round(Math.min(hi, Math.max(lo, spd[k] + dir * st)) * 100) / 100; showSpd(); };
@@ -297,7 +397,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && tim
 window.addEventListener('blur', () => { if (timer) halt(); held = null; });
 
 // keyboard arrows: hold to drive, release to stop (same as holding the on-screen buttons)
-const keys = {ArrowUp: 'forward', ArrowDown: 'back', ArrowLeft: 'turn left', ArrowRight: 'turn right'};
+const keys = {ArrowUp: 'напред', ArrowDown: 'назад', ArrowLeft: 'сврти лево', ArrowRight: 'сврти десно'};  // the pad's aria-labels
 let held = null;
 const unlight = () => document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on'));
 document.addEventListener('keydown', e => {
@@ -321,7 +421,7 @@ $('seek').onclick = () => api('seek');
 $('follow').onclick = () => api('follow');
 $('usecls').onclick = () => api('nnclass?k=' + $('nncls').value).then(refresh);
 get('/api/classes').then(r => r.json()).then(cs => {
-  $('nncls').innerHTML = cs.map(([k, n]) => `<option value="${k}"${n === 'sports ball' ? ' selected' : ''}>${n}</option>`).join('');
+  $('nncls').innerHTML = cs.map(([k, n]) => `<option value="${k}"${n === 'sports ball' ? ' selected' : ''}>${cls(n)}</option>`).join('');
 }).catch(() => {});
 $('wake').onclick = () => api('wake');
 $('pcstart').onclick = () => api('pcstart');
@@ -390,16 +490,18 @@ const resetCam = () => Object.entries(VIEWS).forEach(([id, k]) => pull($(id), k)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) resetCam(); });
 if (DRIVE) {
   document.body.classList.add('drivemode');
-  document.title = 'TurtleBot 4 - drive';
+  document.title = 'TurtleBot 4 - возење';
   document.querySelectorAll('.drow button').forEach(b => { b.onclick = () => $(b.dataset.for).click(); });
-  const dspd = () => { $('dspd').textContent = `${spd.lin.toFixed(2)} m/s, ${spd.turn.toFixed(1)} rad/s`; };
+  const dspd = () => { $('dspd').textContent = `${spd.lin.toFixed(2)} м/с, ${spd.turn.toFixed(1)} рад/с`; };
   dspd(); document.addEventListener('keydown', () => setTimeout(dspd));
-  $('navbtn').textContent = '\u2190 Back'; $('navbtn').href = '/';
+  $('navbtn').textContent = '\u2190 Назад'; $('navbtn').href = '/';
   // IR proximity sensors (Create3 bumper, 7): left ones left of the video, right ones right; front at the top
+  const IRN = {front_center_left: 'напред средина лево', front_left: 'напред лево', left: 'лево', side_left: 'страна лево',
+               front_center_right: 'напред средина десно', front_right: 'напред десно', right: 'десно'};
   const SIDES = {irl: ['front_center_left', 'front_left', 'left', 'side_left'], irr: ['front_center_right', 'front_right', 'right']};
   for (const [col, names] of Object.entries(SIDES)) {
-    $(col).innerHTML = `<div class="hz" id="hz_${col}">bump / cliff</div>` +
-      names.map(n => `<div class="ir" id="ir_${n}">${n.replace(/_/g, ' ')}<b>-</b><i></i></div>`).join('');
+    $(col).innerHTML = `<div class="hz" id="hz_${col}">удар / раб</div>` +
+      names.map(n => `<div class="ir" id="ir_${n}">${IRN[n]}<b>-</b><i></i></div>`).join('');
   }
   // drive map overlay, in mm around the robot (x = right, y = back; mm, not m: firefox misplaces text a few
   // hundredths of a unit tall): the robot sticker to scale and the 7 IR
@@ -434,7 +536,7 @@ if (DRIVE) {
                                    opacity: 0.45})};
       arcs[n].text.textContent = '-';
     }
-    $('zoom').innerHTML = [2, 3, 4, 6].map(m => `<button class="${m === span ? 'on' : ''}" data-m="${m}">${m} m</button>`).join('');
+    $('zoom').innerHTML = [2, 3, 4, 6].map(m => `<button class="${m === span ? 'on' : ''}" data-m="${m}">${m} м</button>`).join('');
   };
   $('zoom').onclick = e => {
     const m = +e.target.dataset.m;
@@ -447,26 +549,26 @@ if (DRIVE) {
       const v = ir[n], d = v == null ? null : irDist(v);
       if (d == null) {
         s.gap.setAttribute('d', ''); s.hit.setAttribute('d', '');
-        s.text.textContent = v == null ? '-' : 'clear';
+        s.text.textContent = v == null ? '-' : 'слободно';
       } else {
         const r = BUMPER + Math.min(d, IR_RANGE), c = irCol(d);
         s.gap.setAttribute('d', ring(BUMPER, r, s.a, s.w)); s.gap.setAttribute('fill', c);
         s.hit.setAttribute('d', ring(r, r + 0.022, s.a, s.w)); s.hit.setAttribute('fill', c);
-        s.text.textContent = `${Math.round(d * 100)} cm`;
+        s.text.textContent = `${Math.round(d * 100)} см`;
       }
       s.text.setAttribute('opacity', d == null ? 0.45 : 1);
     }
   };
   drawHud();
-  const HZ = ['REVERSE LIMIT', 'BUMP', 'CLIFF', 'STALL', 'WHEEL DROP', 'NEAR'];  // irobot_create_msgs HazardDetection types
+  const HZ = ['ГРАНИЦА НАЗАД', 'УДАР', 'РАБ', 'ЗАГЛАВЕН', 'ПРОПАДНАТО ТРКАЛО', 'БЛИЗУ'];  // irobot_create_msgs HazardDetection types
   const sensors = () => get('/api/sensors').then(r => r.json()).then(d => {
     showIr(d.ir);
     for (const [n, v] of Object.entries(d.ir)) {
       const el = $('ir_' + n);
       if (!el) continue;
       const d = irDist(v);  // same estimate as the map: cm to the thing, 'clear' beyond ~30 cm
-      el.querySelector('b').textContent = d == null ? 'clear' : `${Math.round(d * 100)} cm`;
-      el.title = `IR value ${v}`;
+      el.querySelector('b').textContent = d == null ? 'слободно' : `${Math.round(d * 100)} см`;
+      el.title = `ИЦ вредност ${v}`;
       const f = d == null ? 0 : 1 - Math.min(d, IR_RANGE) / IR_RANGE;  // bar fills as it gets closer
       el.style.setProperty('--f', (f * 100).toFixed(0) + '%');
       el.style.setProperty('--c', d == null ? '#43a047' : irCol(d));
@@ -476,7 +578,7 @@ if (DRIVE) {
       const h = d.hazards.filter(([, f]) => f.includes(word) || !/left|right/.test(f));
       const el = $('hz_' + col);
       el.classList.toggle('on', h.length > 0);
-      el.textContent = h.length ? [...new Set(h.map(([t]) => HZ[t] || 'HAZARD'))].join(' + ') : 'bump / cliff';
+      el.textContent = h.length ? [...new Set(h.map(([t]) => HZ[t] || 'ОПАСНОСТ'))].join(' + ') : 'удар / раб';
     }
     $('ngaps').textContent = d.gaps;
   }).catch(() => {});
@@ -492,15 +594,15 @@ $('cap').onclick = () => api(`capture?bx=${cbox[0]}&by=${cbox[1]}&bs=${cbox[2]}`
 
 // fine-tune: every slider changes the active mode's detection live (/api/set); letting go also saves to colors.json
 const TUNES = {
-  color: [['h_from', 'Hue from', 0, 179, 1], ['h_to', 'Hue to (less than "from" = wraps through red)', 0, 179, 1],
-    ['s_min', 'Colour strength min', 0, 255, 1], ['s_max', 'Colour strength max', 0, 255, 1],
-    ['v_min', 'Brightness min', 0, 255, 1], ['v_max', 'Brightness max', 0, 255, 1],
-    ['shape_tol', 'Shape tolerance (higher = looser)', 0.3, 3, 0.1],
-    ['min_size', 'Ignore blobs smaller than (% of image)', 0.05, 5, 0.05],
-    ['stop_size', 'Stop when target fills (% of image), if distance unknown', 1, 50, 1]],
-  nn: [['min_conf', 'Net must be at least this sure (0-1)', 0.2, 0.95, 0.05],
-    ['match', 'Colour match needed (0 = any colour)', 0, 1, 0.05],
-    ['stop_size', 'Stop when target fills (% of image), if distance unknown', 1, 50, 1]]};
+  color: [['h_from', 'Нијанса од', 0, 179, 1], ['h_to', 'Нијанса до (помалку од „од“ = минува низ црвено)', 0, 179, 1],
+    ['s_min', 'Заситеност мин.', 0, 255, 1], ['s_max', 'Заситеност макс.', 0, 255, 1],
+    ['v_min', 'Осветленост мин.', 0, 255, 1], ['v_max', 'Осветленост макс.', 0, 255, 1],
+    ['shape_tol', 'Толеранција на облик (повисоко = полабаво)', 0.3, 3, 0.1],
+    ['min_size', 'Занемари дамки помали од (% од сликата)', 0.05, 5, 0.05],
+    ['stop_size', 'Запри кога целта пополнува (% од сликата), ако растојанието е непознато', 1, 50, 1]],
+  nn: [['min_conf', 'Мрежата мора да е барем оволку сигурна (0-1)', 0.2, 0.95, 0.05],
+    ['match', 'Потребно совпаѓање на бојата (0 = која било боја)', 0, 1, 0.05],
+    ['stop_size', 'Запри кога целта пополнува (% од сликата), ако растојанието е непознато', 1, 50, 1]]};
 let TUNE = [], mode = null;
 const hue = h => `hsl(${h * 2},90%,50%)`;
 const fill = c => {
@@ -515,8 +617,8 @@ let pend = null, tm = null;  // while dragging send at most every 100 ms
 const live = (k, v) => { pend = [k, v]; tm = tm || setTimeout(() => { tm = null; setCfg(...pend); }, 100); };
 const buildTune = m => {
   TUNE = TUNES[m];
-  $('tune').innerHTML = '<h3>Fine-tune <span class="hint">(live; saved when you let go)</span></h3>' +
-    (m === 'color' ? '<div id="swatch" title="colour band"></div><label class="chk"><input type="checkbox" id="t_shape_on"> Use shape</label>' : '') +
+  $('tune').innerHTML = '<h3>Фино подесување <span class="hint">(веднаш; се зачувува кога ќе пуштите)</span></h3>' +
+    (m === 'color' ? '<div id="swatch" title="опсег на бои"></div><label class="chk"><input type="checkbox" id="t_shape_on"> Користи облик</label>' : '') +
     TUNE.map(([k, t, a, b, st]) => `<label for="t_${k}">${t}<output id="o_${k}"></output><input type="range" id="t_${k}" min="${a}" max="${b}" step="${st}"></label>`).join('');
   TUNE.forEach(([k]) => {
     const el = $('t_' + k);
@@ -537,15 +639,15 @@ const loadTargets = () => get('/api/targets').then(r => r.json()).then(t => { sa
 const drawTargets = () => ['color', 'nn'].forEach(m => {
   const tb = $('tb_' + m);
   tb.replaceChildren();
-  if (!saved[m].length) { tb.insertRow().insertCell().outerHTML = '<td class="empty">none saved yet</td>'; return; }
+  if (!saved[m].length) { tb.insertRow().insertCell().outerHTML = '<td class="empty">сè уште нема зачувани</td>'; return; }
   saved[m].forEach(n => {
     const tr = tb.insertRow();
     tr.className = active === m + '/' + n ? 'active' : '';
     tr.insertCell().textContent = n;  // textContent: names are user text, never HTML
     const btn = (label, fn, title) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.onclick = fn; tr.insertCell().append(b); return b; };
     const q = `mode=${m}&name=${encodeURIComponent(n)}`;
-    btn('Load', () => api('target?do=load&' + q).then(() => { $('tname').value = n; refresh(); }), 'use this target').disabled = m === 'nn' && !nnOk;
-    btn('\u2715', () => confirm(`Delete "${n}"?`) && api('target?do=delete&' + q).then(loadTargets), 'delete');
+    btn('Вчитај', () => api('target?do=load&' + q).then(() => { $('tname').value = n; refresh(); }), 'користи ја оваа цел').disabled = m === 'nn' && !nnOk;
+    btn('\u2715', () => confirm(`Да се избрише „${n}“?`) && api('target?do=delete&' + q).then(loadTargets), 'избриши');
   });
 });
 let nnOk = true;
@@ -560,74 +662,77 @@ const set = (el, text, cls) => { el.textContent = text; el.className = 'badge ' 
 // battery drop-down (hover / tap the battery badge): health and the numbers behind it
 const batPop = i => {
   const b = i.bat, el = $('batpop');
-  if (!b) { el.textContent = 'waiting for the base...'; return; }
+  if (!b) { el.textContent = 'се чека основата...'; return; }
   const row = (k, v, c) => `<tr><td>${k}</td><td class="${c || ''}">${v == null ? '\u2014' : v}</td></tr>`;
-  const cls = {good: 'g', worn: 'w', replace: 'b'};
-  const cell = b.cell_v == null ? null : `${b.cell_v} V/cell`;
+  const gc = {good: 'g', worn: 'w', replace: 'b'}, GRADE = {good: 'добра', worn: 'истрошена', replace: 'за замена'};
+  const BMS = {good: 'добро', overheat: 'прегреана', dead: 'мртва', overvoltage: 'превисок напон', failure: 'дефект', cold: 'ладна',
+               'watchdog timer': 'watchdog тајмер', 'safety timer': 'безбедносен тајмер'};
+  const PI = {ok: 'во ред', 'undervoltage now': 'пренизок напон сега', 'undervoltage since boot': 'пренизок напон од стартот', 'throttled since boot': 'забавен од стартот'};
+  const cell = b.cell_v == null ? null : `${b.cell_v} В/ќелија`;
   const cellc = b.cell_v == null ? '' : b.cell_v < 3.3 ? 'b' : b.cell_v < 3.5 ? 'w' : 'g';
   const temp = b.temp == null ? null : `${b.temp} \u00b0C`;
   const tempc = b.temp == null ? '' : b.temp > 45 || b.temp < 0 ? 'b' : b.temp > 40 ? 'w' : 'g';
   const pic = {ok: 'g', 'undervoltage now': 'b', 'undervoltage since boot': 'w', 'throttled since boot': 'w'}[b.pi] || '';
   el.innerHTML = '<table>' +
-    row('Health', b.soh == null ? null : `${b.soh}% \u00b7 ${b.grade}`, cls[b.grade]) +
-    row('Holds', b.full_ah == null ? null : `${b.full_ah} of ${b.design_ah} Ah${b.design_spec ? '*' : ''}`) +
-    row('Charge', b.ah == null ? null : `${i.battery}% \u00b7 ${b.ah} Ah \u00b7 ${b.wh_left} Wh`) +
-    row('Voltage', b.volts == null ? null : `${b.volts} V \u00b7 ${cell}`, cellc) +
-    (b.cells.length ? row('Cells', b.cells.join(' / ') + ' V') : '') +
-    row(b.amps > 0 ? 'Charging' : 'Drawing', b.amps == null ? null : `${Math.abs(b.amps)} A \u00b7 ${Math.abs(b.watts)} W`) +
-    row('Temperature', temp, tempc) +
-    (b.bms ? row('Battery reports', b.bms, b.bms === 'good' ? 'g' : 'b') : '') +
-    row('Pi power supply', b.pi, pic) + '</table>' +
-    '<div class="m">Health = charge it holds when full / when new; Li-ion is worn out below 80%. ' +
-    'Cells: 4.2 V full, 3.0 V empty.' + (b.design_spec ? ' *new: 1.8 Ah (Create3 spec, 26 Wh).' : '') + '</div>';
+    row('Состојба', b.soh == null ? null : `${b.soh}% \u00b7 ${GRADE[b.grade] || b.grade}`, gc[b.grade]) +
+    row('Капацитет', b.full_ah == null ? null : `${b.full_ah} од ${b.design_ah} Ах${b.design_spec ? '*' : ''}`) +
+    row('Полнење', b.ah == null ? null : `${i.battery}% \u00b7 ${b.ah} Ах \u00b7 ${b.wh_left} Вч`) +
+    row('Напон', b.volts == null ? null : `${b.volts} В \u00b7 ${cell}`, cellc) +
+    (b.cells.length ? row('Ќелии', b.cells.join(' / ') + ' В') : '') +
+    row(b.amps > 0 ? 'Се полни' : 'Троши', b.amps == null ? null : `${Math.abs(b.amps)} А \u00b7 ${Math.abs(b.watts)} Вт`) +
+    row('Температура', temp, tempc) +
+    (b.bms ? row('Батеријата јавува', BMS[b.bms] || b.bms, b.bms === 'good' ? 'g' : 'b') : '') +
+    row('Напојување на Pi', PI[b.pi] || b.pi, pic) + '</table>' +
+    '<div class="m">Состојба = полнење што го држи кога е полна / кога е нова; Li-ion е истрошена под 80%. ' +
+    'Ќелии: 4,2 В полна, 3,0 В празна.' + (b.design_spec ? ' *нова: 1,8 Ах (спецификација на Create3, 26 Вч).' : '') + '</div>';
 };
 const poll = () => get('/api/info').then(r => r.json()).then(i => {
   power(i);
-  set($('link'), 'online', 'ok');
-  set($('dk'), i.docked == null ? 'dock: ?' : i.docked ? 'Docked' : 'Undocked', i.docked ? 'ok' : '');
+  set($('link'), 'поврзан', 'ok');
+  set($('dk'), i.docked == null ? 'полнач: ?' : i.docked ? 'На полнач' : 'Надвор од полнач', i.docked ? 'ok' : '');
   // charge speed + time to full (charging) or left (driving), from the base's battery current
-  const hm = m => m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
-  const eta = i.eta_min == null ? '' : ` \u00b7 ${i.watts > 0 ? '+' : ''}${i.watts} W \u00b7 ${i.watts > 0 ? 'full in' : 'left'} ~${hm(i.eta_min)}`;
-  set($('bat'), (i.charging ? '\u26A1 ' : '') + 'battery: ' + (i.battery == null ? '?' : i.battery + '%') + eta,
+  const hm = m => m >= 60 ? `${Math.floor(m / 60)}ч ${String(m % 60).padStart(2, '0')}мин` : `${m}мин`;
+  const eta = i.eta_min == null ? '' : ` \u00b7 ${i.watts > 0 ? '+' : ''}${i.watts} Вт \u00b7 ${i.watts > 0 ? 'полна за' : 'преостанува'} ~${hm(i.eta_min)}`;
+  set($('bat'), (i.charging ? '\u26A1 ' : '') + 'батерија: ' + (i.battery == null ? '?' : i.battery + '%') + eta,
       (i.battery == null ? '' : i.battery < 20 ? 'bad' : i.battery < 40 ? 'warn' : 'ok') + (i.charging ? ' chg' : ''));
   batPop(i);
   $('wake').hidden = !i.standby;
   $('pcstart').hidden = !!i.slam;
-  $('slam').textContent = i.slam ? 'SLAM: PC' : 'SLAM: off'; $('slam').style.background = i.slam ? '#1b5e20' : '#333';
+  $('slam').textContent = i.slam ? 'SLAM: компјутер' : 'SLAM: исклучен'; $('slam').style.background = i.slam ? '#1b5e20' : '#333';
   last = i;
-  btn('dockbtn', i.docked ? 'Undock' : 'Dock', i.docked == null || i.searching || i.returning);
-  btn('sleep', i.standby ? '\u2600 Wake' : '\u263e Sleep', !i.standby && (i.searching || i.returning));
+  btn('dockbtn', i.docked ? 'Тргни од полнач' : 'Врати на полнач', i.docked == null || i.searching || i.returning);
+  btn('sleep', i.standby ? '\u2600 Разбуди' : '\u263e Заспи', !i.standby && (i.searching || i.returning));
   $('home').disabled = i.docked !== false || !i.crumbs || i.returning;
-  $('home').textContent = i.returning ? 'Returning... (STOP to cancel)' : `\u2302 Return to dock (${i.crumbs} crumbs)`;
+  $('home').textContent = i.returning ? 'Се враќа... (СТОП откажува)' : `\u2302 Назад до полначот (${i.crumbs} трошки)`;
   $('ver').textContent = i.version || '';
   if (!timer) say(i.status);
   const n = i.shots % 4 || (i.shots && 4);
   $('dots').innerHTML = '&#9679;'.repeat(n) + '&#9675;'.repeat(4 - n);
-  $('cap').textContent = n < 4 ? `Capture ${n + 1}/4` : 'Capture again';
+  $('cap').textContent = n < 4 ? `Сними ${n + 1}/4` : 'Сними пак';
   if (i.mode !== mode) { mode = i.mode; buildTune(mode); loadCfg(); }
   document.body.classList.toggle('nn', mode === 'nn');
   document.querySelectorAll('#modes button').forEach(b => { b.classList.toggle('on', b.dataset.m === mode); b.disabled = i.searching || (b.dataset.m === 'nn' && !i.nn_ok); });
   if (nnOk !== i.nn_ok) { nnOk = i.nn_ok; drawTargets(); }
   const a = i.name ? mode + '/' + i.name : '';
   if (a !== active) { active = a; drawTargets(); }
-  $('tgt').textContent = !i.calibrated ? '' : i.name ? `\u2014 ${i.name}` : '\u2014 unsaved';
+  $('tgt').textContent = !i.calibrated ? '' : i.name ? `\u2014 ${i.name}` : '\u2014 незачувана';
   $('tsave').disabled = !i.calibrated || i.searching;
   const L = i.light, g = L.gain;
-  $('light').textContent = `Light: brightness ${L.bright}` + (L.ref && mode === 'color' ? ` (calibrated at ${Math.round(L.ref)}, thresholds \u00d7${L.k})` : '') +
-    ` \u00b7 colour fix B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 neural net on ${{pc: 'the PC', camera: 'the camera chip'}[i.nn_src] || 'the Pi CPU'}` : '');
+  $('light').textContent = `Светло: осветленост ${L.bright}` + (L.ref && mode === 'color' ? ` (калибрирано на ${Math.round(L.ref)}, прагови \u00d7${L.k})` : '') +
+    ` \u00b7 корекција на боја B${g[0]} G${g[1]} R${g[2]}` + (mode === 'nn' ? ` \u00b7 невронска мрежа на ${{pc: 'компјутерот', camera: 'чипот на камерата'}[i.nn_src] || 'процесорот на Pi'}` : '');
   $('find').disabled = !i.calibrated || i.searching || i.docked === true;
   const R = i.run || {}, cont = R.same && !i.searching;  // unfinished run for this target: Search carries on with it
   $('seek').disabled = i.docked !== false || i.searching || i.returning;
-  btn('follow', i.following ? 'Following... (STOP ends it)' : 'Follow person', i.docked !== false || i.searching || i.returning || i.following || !(i.nn_ok || i.nn_src !== 'cpu'));
+  btn('follow', i.following ? 'Следи... (СТОП завршува)' : 'Следи личност', i.docked !== false || i.searching || i.returning || i.following || !(i.nn_ok || i.nn_src !== 'cpu'));
   $('usecls').disabled = i.searching;
-  $('seek').textContent = i.seek ? 'Finding dock... (STOP ends it)' : 'Find dock (IR)' + (i.beacon ? ' \u2022 beam heard' : '');
-  $('find').textContent = i.seek ? '2. Search' : i.searching ? 'Searching... (STOP ends the run)' : cont ? `2. Carry on ${R.name.replace('_', ' ')}` : '2. Search';
+  $('seek').textContent = i.seek ? 'Го бара полначот... (СТОП завршува)' : 'Најди полнач (ИЦ)' + (i.beacon ? ' \u2022 сигналот е фатен' : '');
+  $('find').textContent = i.seek ? '2. Барај' : i.searching ? 'Бара... (СТОП ја завршува турата)' : cont ? `2. Продолжи ${run(R.name)}` : '2. Барај';
   $('newrun').hidden = !cont;
   $('newrun').disabled = $('find').disabled;
-  $('findhint').textContent = !i.calibrated ? 'Calibrate first, or load a saved target.' :
-    (mode === 'nn' && i.learned ? `Looking for: ${i.learned}. ` : '') +
-    (R.where === 'RAM' ? 'No USB stick: runs are kept in RAM only (lost on reboot). ' : '') +
-    (i.docked ? 'Undock before searching.' : 'Ready. It looks around, then goes where the camera hasn\'t looked yet, until everything it can reach is checked (then it returns to the dock). Bumps / cliffs make it back off.');
-}).catch(() => set($('link'), 'offline', 'bad'));
+  $('findhint').textContent = !i.calibrated ? 'Прво калибрирај или вчитај зачувана цел.' :
+    (mode === 'nn' && i.learned ? `Бара: ${cls(i.learned)}. ` : '') +
+    (R.where === 'RAM' ? 'Нема USB стик: турите се чуваат само во RAM (се губат при рестарт). ' : '') +
+    (i.docked ? 'Тргни од полначот пред барањето.' : 'Подготвен. Се огледува наоколу, потоа оди каде што камерата сè уште не погледнала, сè додека не провери сè до каде може да стигне (потоа се враќа на полначот). Удари / рабови го враќаат наназад.');
+}).catch(() => set($('link'), 'без врска', 'bad'));
 poll(); setInterval(poll, 1000);
 </script></body></html>
