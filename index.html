@@ -434,6 +434,7 @@ const ANTHEM = [[0, 1], [65, 1], [70, 1], [65, 1], [62, 1.5], [62, .5], [65, .75
   [67, 1], [65, 2], [65, 1], [70, 1], [65, 1], [70, 1], [72, 1],
   [74, 3], [72, .75], [74, .25], [75, 1], [74, 1], [72, 1], [70, 1], [72, .75], [70, .25], [69, 2], [67, .75], [65, .25],
   [69, 1], [67, 1], [65, 1], [69, 1], [70, 3], [0, 1]];
+const VERSES = 3;  // the score's three verses: the melody once per verse (~1 min 55 s)
 let song = null;  // the playing AudioContext
 const anthemOff = () => { if (song) { song.close(); song = null; } $('anthem').innerHTML = '&#9835; Химна'; };
 $('anthem').onclick = () => {
@@ -441,7 +442,7 @@ $('anthem').onclick = () => {
   const ctx = song = new AudioContext(), osc = ctx.createOscillator(), g = ctx.createGain(), beat = 60 / 88;
   osc.type = 'square'; g.gain.value = 0; osc.connect(g).connect(ctx.destination);
   let t = ctx.currentTime + 0.1;
-  for (const [n, b] of ANTHEM) {
+  for (const [n, b] of Array(VERSES).fill(ANTHEM).flat()) {
     if (n) {  // a short gap at the end of each note, so repeated notes are heard as two
       osc.frequency.setValueAtTime(440 * 2 ** ((n - 69) / 12), t);
       g.gain.setValueAtTime(0.08, t); g.gain.setValueAtTime(0, t + b * beat * 0.9);

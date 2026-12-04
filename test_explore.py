@@ -72,7 +72,7 @@ m = explore.Map()
 m.update((0.0, 0.0, 0.0), np.full(N, np.inf), AMIN, INC, LIDAR_YAW)
 m.mark_ahead((0.0, 0.0, 0.0))
 assert m.bumps[100, 102] and not m.clear((0.0, 0.0), (0.5, 0.0))
-assert m.image((0.0, 0.0, 0.3)).shape == (240, 240, 3)
+assert m.image((0.0, 0.0, 0.3)).shape == (explore.VIEW * explore.SCALE,) * 2 + (3,)
 assert abs(explore.angle_diff(0.1, 2 * math.pi - 0.1) - 0.2) < 1e-9
 # breadcrumbs: one per 0.3 m
 t = explore.Trail((0.0, 0.0))

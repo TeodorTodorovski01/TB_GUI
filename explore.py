@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 RES, SIZE = 0.1, 200  # 10 cm cells, 20 x 20 m around the first pose
-VIEW, SCALE = 80, 3   # map window: 8 x 8 m around the robot, shown at 240 x 240 px
+VIEW, SCALE = 80, 8   # map window: 8 x 8 m around the robot, drawn at 640 x 640 px (the page shows it ~600 px wide)
 HIT, CAP = 3, 15      # a hit adds 3, each scan that sees through the cell takes 1: a wall stays, a person who
                       # walked away is gone after ~2 s of the robot looking there (LiDAR ~8 scans/s)
 STATIC_SCANS = 30     # occupied for this many scans in a row (~4 s) -> a fixed thing (chair, table, wall): permanent
@@ -426,12 +426,12 @@ class Map:
             pi, pj = (p[1] - self.origin[1]) / RES + SIZE / 2, (p[0] - self.origin[0]) / RES + SIZE / 2
             return int((pj - j0) * SCALE + 1), int((VIEW - (pi - i0)) * SCALE + 1)
         for p in trail:
-            cv2.circle(big, to_px(p), 2, (0, 220, 255), -1)
+            cv2.circle(big, to_px(p), SCALE // 2, (0, 220, 255), -1)
         pts = [(px, py)] + [to_px(p) for p in route]
         for a, b in zip(pts, pts[1:]):
-            cv2.line(big, a, b, (0, 255, 0), 2)
-        cv2.circle(big, (px, py), 6, (0, 0, 255), -1)
-        cv2.line(big, (px, py), (int(px + 14 * math.cos(th)), int(py - 14 * math.sin(th))), (0, 0, 255), 2)
+            cv2.line(big, a, b, (0, 255, 0), SCALE // 3 + 1)
+        cv2.circle(big, (px, py), 2 * SCALE, (0, 0, 255), -1)  # robot: 20 cm radius
+        cv2.line(big, (px, py), (int(px + 5 * SCALE * math.cos(th)), int(py - 5 * SCALE * math.sin(th))), (0, 0, 255), SCALE // 3 + 1)
         return big
 
 
