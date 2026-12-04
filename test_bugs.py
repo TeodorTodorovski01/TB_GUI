@@ -73,4 +73,9 @@ server.DIR = d
 v = server.version()
 assert not v.startswith('v') and not v.startswith(' - ') and not v.endswith(' - '), repr(v)
 print(f'empty VERSION: {v!r} ok')
+
+# 5. anthem on the robot buzzer: 3 verses ~115 s, valid Hz (uint16), rests 0
+n = server.anthem_notes()
+assert 110 < sum(d for _, d in n) < 120 and all(f == 0 or 200 < f < 1000 for f, _ in n) and all(d > 0 for _, d in n)
+print(f'anthem: {len(n)} notes, {sum(d for _, d in n):.0f} s ok')
 rclpy.shutdown()

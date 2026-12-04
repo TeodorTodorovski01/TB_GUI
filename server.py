@@ -16,6 +16,8 @@ from std_srvs.srv import Empty
 from std_msgs.msg import String
 from irobot_create_msgs.action import Undock, Dock
 # hazard_detection + kidnap_status need enabling in turtlebot4_bringup/config/republisher.yaml (off by default)
+from irobot_create_msgs.msg import AudioNote, AudioNoteVector
+from builtin_interfaces.msg import Duration
 from irobot_create_msgs.msg import DockStatus, HazardDetection, HazardDetectionVector, KidnapStatus, IrIntensityVector, IrOpcode
 import vision
 import explore
@@ -123,6 +125,7 @@ class Bot(Node):
     def __init__(self):
         super().__init__('web_ui')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
+        self.audio = self.create_publisher(AudioNoteVector, '/cmd_audio', 10)  # Create 3 buzzer (anthem)
         self.undock_c = ActionClient(self, Undock, '/undock')
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.nav2 = NavigateToPose and ActionClient(self, NavigateToPose, '/navigate_to_pose')
@@ -1693,6 +1696,23 @@ def _standby_jpg():
 STANDBY_JPG = _standby_jpg()
 
 # page actions that count as using the robot: they wake it from standby / keep it awake. Just watching doesn't
+# shortcut: test only. Anthem "Denes nad Makedonija" melody (voice line of the score: cantorion.org/music/3833, CC BY-SA,
+# typeset by J. Schoone) for the Create 3 buzzer. [MIDI note, beats]; 0 = rest; ties joined. Bb major, 2/4, quarter = 88
+ANTHEM = [[0, 1], [65, 1], [70, 1], [65, 1], [62, 1.5], [62, .5], [65, .75], [65, .25], [63, .5], [62, .5],
+          [62, 1], [60, 3], [69, 1.5], [70, .5], [72, .5], [70, .5], [69, .5], [67, .5],
+          [65, 1], [67, 1], [65, 1], [63, 1], [62, 3], [69, .75], [70, .25], [72, 1], [70, 1], [69, 1], [67, 1],
+          [67, 1], [65, 2], [65, 1], [70, 1], [65, 1], [70, 1], [72, 1],
+          [74, 3], [72, .75], [74, .25], [75, 1], [74, 1], [72, 1], [70, 1], [72, .75], [70, .25], [69, 2], [67, .75], [65, .25],
+          [69, 1], [67, 1], [65, 1], [69, 1], [70, 3], [0, 1]]
+
+def anthem_notes(verses=3, bpm=88):
+    """[(Hz, seconds)] for the score's 3 verses (~1 min 55 s); a short rest ends each note, so repeats are heard as two."""
+    out, beat = [], 60 / bpm
+    for n, b in ANTHEM * verses:
+        d = b * beat
+        out += [(round(440 * 2 ** ((n - 69) / 12)), d * 0.9), (0, d * 0.1)] if n else [(0, d)]
+    return out
+
 WAKES = {'/api/wake', '/api/drive', '/api/capture', '/api/reset', '/api/search', '/api/seek', '/api/follow', '/api/home', '/api/undock', '/api/dock',
          '/api/mode', '/api/target', '/api/set'}
 
@@ -1709,6 +1729,12 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path in READ_ONLY:
                 return self.route(u, q)
+            if u.path == '/api/anthem':  # here, not on the ROS thread (publish is thread-safe); play=0 stops: a rest overwrites it
+                play = q.get('play', ['1'])[0] == '1'
+                notes = anthem_notes() if play else [(0, 0.05)]
+                bot.audio.publish(AudioNoteVector(append=False, notes=[
+                    AudioNote(frequency=f, max_runtime=Duration(sec=int(d), nanosec=int(d % 1 * 1e9))) for f, d in notes]))
+                return self.reply(200, f'anthem: playing on the robot buzzer ({sum(d for _, d in notes):.0f} s)' if play else 'anthem stopped')
             if u.path == '/api/capture':  # slow (neural net; model loads on first use): here, not on the ROS thread
                 try:
                     bot.call(bot.wake)
