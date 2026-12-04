@@ -1666,17 +1666,17 @@ def _arc_text(mask, text, c, r, top, scale, th):
 
 def _standby_jpg():
     """Shown instead of every view while in standby: a badge - FEEIT-blue ring, STANDBY along the inside top,
-    ASI - SKUNK WORKS along the bottom (darker blue), skunk.png (Skunk Works logo, black -> FEEIT blue) in the
-    middle. Drawn at 3x and shrunk (smooth edges). Logo missing or unreadable: badge without it."""
+    ASI - SKUNK WORKS along the bottom (darker blue), grb.png (coat of arms of North Macedonia, Wikimedia Commons,
+    public domain; dark -> FEEIT blue, light -> white) in the middle. Drawn at 3x and shrunk (smooth edges). Logo missing or unreadable: badge without it."""
     S, c = 750, 375
     blue, dark = np.array((157, 98, 52), np.float32), np.array((112, 66, 30), np.float32)  # BGR #34629d (FEEIT logo), darker
     img = np.full((S, S, 3), 24, np.float32)
-    logo = cv2.imread(os.path.join(DIR, 'skunk.png'), cv2.IMREAD_UNCHANGED)
+    logo = cv2.imread(os.path.join(DIR, 'grb.png'), cv2.IMREAD_UNCHANGED)
     if logo is not None and logo.ndim == 3 and logo.shape[2] == 4:
-        n = 400
+        n = 330  # clear of the arc texts
         logo = cv2.resize(logo, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32)
-        g, a = logo[..., :3].mean(axis=2, keepdims=True) / 255, logo[..., 3:] / 255
-        y0 = x0 = c - n // 2
+        g, a = (logo[..., :3].mean(axis=2, keepdims=True) / 255) ** 2, logo[..., 3:] / 255  # squared: its light colours keep some blue
+        y0, x0 = c - n // 2 - 12, c - n // 2
         img[y0:y0 + n, x0:x0 + n] = (blue + (255 - blue) * g) * a + img[y0:y0 + n, x0:x0 + n] * (1 - a)
     ring = np.zeros((S, S), np.uint8)
     cv2.circle(ring, (c, c), 350, 255, 20, cv2.LINE_AA)
