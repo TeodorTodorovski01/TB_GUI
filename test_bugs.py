@@ -75,7 +75,12 @@ assert not v.startswith('v') and not v.startswith(' - ') and not v.endswith(' - 
 print(f'empty VERSION: {v!r} ok')
 
 # 5. anthem on the robot buzzer: 3 verses ~115 s, valid Hz (uint16), rests 0
-n = server.anthem_notes()
+n = server.song_notes()
 assert 110 < sum(d for _, d in n) < 120 and all(f == 0 or 200 < f < 1000 for f, _ in n) and all(d > 0 for _, d in n)
 print(f'anthem: {len(n)} notes, {sum(d for _, d in n):.0f} s ok')
+open(os.path.join(d, 'songs.json'), 'w').write('{"Test": {"bpm": 60, "times": 2, "notes": [[69, 1], [0, 1]]}}')
+assert list(server.songs()) == ['Химна', 'Test'] and server.song_notes('Test') == [(440, 0.9), (0, 0.1), (0, 1.0)] * 2
+open(os.path.join(d, 'songs.json'), 'w').write('{broken')
+assert list(server.songs()) == ['Химна']  # a broken file: only the anthem, no crash
+print('songs.json: own songs listed, broken file ignored ok')
 rclpy.shutdown()

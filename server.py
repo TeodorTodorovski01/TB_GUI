@@ -125,7 +125,7 @@ class Bot(Node):
     def __init__(self):
         super().__init__('web_ui')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
-        self.audio = self.create_publisher(AudioNoteVector, '/cmd_audio', 10)  # Create 3 buzzer (anthem)
+        self.audio = self.create_publisher(AudioNoteVector, '/cmd_audio', 10)  # Create 3 buzzer (songs)
         self.undock_c = ActionClient(self, Undock, '/undock')
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.nav2 = NavigateToPose and ActionClient(self, NavigateToPose, '/navigate_to_pose')
@@ -1705,10 +1705,24 @@ ANTHEM = [[0, 1], [65, 1], [70, 1], [65, 1], [62, 1.5], [62, .5], [65, .75], [65
           [74, 3], [72, .75], [74, .25], [75, 1], [74, 1], [72, 1], [70, 1], [72, .75], [70, .25], [69, 2], [67, .75], [65, .25],
           [69, 1], [67, 1], [65, 1], [69, 1], [70, 3], [0, 1]]
 
-def anthem_notes(verses=3, bpm=88):
-    """[(Hz, seconds)] for the score's 3 verses (~1 min 55 s); a short rest ends each note, so repeats are heard as two."""
+def songs():
+    """name -> (notes, bpm, times): the anthem (3 verses), plus your own in songs.json next to server.py:
+    {"name": {"bpm": 120, "times": 1, "notes": [[MIDI note, beats], ...]}}  (60 = middle C, 0 = rest). Read on each use."""
+    s = {'Химна': (ANTHEM, 88, 3)}
+    try:
+        for k, v in json.load(open(os.path.join(DIR, 'songs.json'), encoding='utf-8')).items():
+            s[k] = (v['notes'], v.get('bpm', 120), v.get('times', 1))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f'songs.json not used: {e!r}')
+    return s
+
+def song_notes(name='Химна'):
+    """[(Hz, seconds)] for the Create 3 buzzer; a short rest ends each note, so repeats are heard as two."""
+    notes, bpm, times = songs()[name]
     out, beat = [], 60 / bpm
-    for n, b in ANTHEM * verses:
+    for n, b in list(notes) * times:
         d = b * beat
         out += [(round(440 * 2 ** ((n - 69) / 12)), d * 0.9), (0, d * 0.1)] if n else [(0, d)]
     return out
@@ -1729,12 +1743,17 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path in READ_ONLY:
                 return self.route(u, q)
-            if u.path == '/api/anthem':  # here, not on the ROS thread (publish is thread-safe); play=0 stops: a rest overwrites it
+            if u.path == '/api/songs':
+                return self.reply(200, json.dumps(list(songs())), 'application/json')
+            if u.path == '/api/song':  # ?name=&play=1|0. Here, not on the ROS thread (publish is thread-safe); 0 = a rest overwrites it
                 play = q.get('play', ['1'])[0] == '1'
-                notes = anthem_notes() if play else [(0, 0.05)]
+                try:
+                    notes = song_notes(q.get('name', ['Химна'])[0]) if play else [(0, 0.05)]
+                except KeyError:
+                    return self.reply(404, 'no such song')
                 bot.audio.publish(AudioNoteVector(append=False, notes=[
                     AudioNote(frequency=f, max_runtime=Duration(sec=int(d), nanosec=int(d % 1 * 1e9))) for f, d in notes]))
-                return self.reply(200, f'anthem: playing on the robot buzzer ({sum(d for _, d in notes):.0f} s)' if play else 'anthem stopped')
+                return self.reply(200, f'song: playing on the robot buzzer ({sum(d for _, d in notes):.0f} s)' if play else 'song stopped')
             if u.path == '/api/capture':  # slow (neural net; model loads on first use): here, not on the ROS thread
                 try:
                     bot.call(bot.wake)

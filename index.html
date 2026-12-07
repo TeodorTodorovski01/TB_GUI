@@ -138,7 +138,8 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
   <span class="batwrap" tabindex="0" aria-label="детали за батеријата"><span id="bat" class="badge">батерија: ?</span>
     <div class="batpop" id="batpop">се чека основата...</div></span>
   <span id="slam" class="badge" title="SLAM на компјутерот (pc/slam.sh) ја поправа грешката во одометријата; исклучено = сопствената одометрија на роботот">SLAM</span><button id="pcstart" class="badge wake" hidden title="Бара од компјутерот да ги стартува SLAM + Nav2: на неговиот екран се појавува прашање (pc/helper.sh install, еднаш, на компјутерот)">Стартувај на компјутер</button><button id="wake" class="badge wake" hidden title="Лидарот е исклучен и камерата не се користи додека е на полначот, за побрзо полнење">&#9790; Мирување &mdash; Разбуди</button>
-  <button id="anthem" class="badge wake" title="Химна „Денес над Македонија“ (музика: Тодор Скаловски), инструментал на зујалката на роботот (тест)">&#9835; Химна</button>
+  <select id="song" class="badge" title="Песна за зујалката на роботот (Химна: „Денес над Македонија“, музика: Тодор Скаловски); свои песни: songs.json"><option>Химна</option></select>
+  <button id="anthem" class="badge wake" title="Пушти ја избраната песна на зујалката на роботот (тест)">&#9835; Пушти</button>
   <a id="navbtn" class="navbtn" href="/drive">Режим возење</a>
 </header>
 
@@ -308,7 +309,7 @@ const RE = [  // [pattern, Macedonian]: $1.. = the numbers / names in the messag
   [/^searching\.\.\. \(run_(\d+), saved on (\S+?)( only - no USB stick)?\)$/, (m, r, w, o) => `барање... (тура ${r}, зачувано на ${w}${o ? ' само - нема USB стик' : ''})`],
   [/^saved "(.*)" \((neural net|colour)\)$/, (m, n, k) => `зачувано „${n}“ (${k === 'colour' ? 'боја' : 'невронска мрежа'})`],
   [/^loaded "(.*)" - press Search$/, 'вчитано „$1“ - притисни Барај'], [/^deleted "(.*)"$/, 'избришано „$1“'],
-  [/^anthem: playing on the robot buzzer \((\d+) s\)$/, 'химна: свири зујалката на роботот ($1 с)'], [/^anthem stopped$/, 'химната е запрена'],
+  [/^song: playing on the robot buzzer \((\d+) s\)$/, 'песна: свири зујалката на роботот ($1 с)'], [/^song stopped$/, 'песната е запрена'], [/^no such song$/, 'нема таква песна'],
   [/^robot busy, try again \((.*)\)$/, 'роботот е зафатен, обиди се пак ($1)'], [/^bad request: (.*)$/, 'погрешно барање: $1'],
   [/^carrying on with (run_\d+) \((\d+) look-around spots done\)$/, (m, r, n) => `продолжува со ${run(r)} (${n} места разгледани)`],
   [/^(run_\d+) was saved ([\d.]+) m from here \(base restarted\?\)$/, (m, r, d) => `${run(r)} е зачувана ${d} м оттука (основата е рестартирана?)`],
@@ -427,14 +428,15 @@ get('/api/classes').then(r => r.json()).then(cs => {
 }).catch(() => {});
 $('wake').onclick = () => api('wake');
 $('pcstart').onclick = () => api('pcstart');
-// anthem (test): the robot's buzzer plays it (server.py ANTHEM); the same button stops it
+// songs (test): the robot's buzzer plays the one picked (server.py songs(): the anthem + songs.json); the button stops it
+get('/api/songs').then(r => r.json()).then(ns => $('song').replaceChildren(...ns.map(n => new Option(n)))).catch(() => {});
 let anthemT = null;  // turns the button back when the buzzer is done
-const anthemOff = () => { clearTimeout(anthemT); anthemT = null; $('anthem').innerHTML = '&#9835; Химна'; };
+const anthemOff = () => { clearTimeout(anthemT); anthemT = null; $('anthem').innerHTML = '&#9835; Пушти'; };
 $('anthem').onclick = () => {
-  if (anthemT) return api('anthem?play=0').then(anthemOff);
-  get('/api/anthem?play=1').then(r => r.text()).then(t => {
+  if (anthemT) return api('song?play=0').then(anthemOff);
+  get('/api/song?play=1&name=' + encodeURIComponent($('song').value)).then(r => r.text()).then(t => {
     say(t); const s = +(t.match(/\((\d+) s\)$/) || [])[1];
-    if (s) { anthemT = setTimeout(anthemOff, s * 1000); $('anthem').innerHTML = '&#9632; Стоп химна'; }
+    if (s) { anthemT = setTimeout(anthemOff, s * 1000); $('anthem').innerHTML = '&#9632; Стоп'; }
   }).catch(() => say('No connection to the robot'));
 };
 
