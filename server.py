@@ -1053,13 +1053,12 @@ class Bot(Node):
         self.status = msg
 
     def return_step(self):
-        """Home: the dock's beacon heard -> home on it (seek_step). Else drive to the last breadcrumb before the dock
-        along route_known (the way it has driven, re-planned every 3 s so new obstacles and bumps are avoided), or
-        crumb by crumb if the map has no way. At the end: dock if the dock is there, else look for its beacon."""
+        """Home: drive to the last breadcrumb before the dock along route_known (the way it has driven, re-planned
+        every 3 s so new obstacles and bumps are avoided), or crumb by crumb if the map has no way. The dock's beacon
+        is ignored until then (heard from far away it pulled the robot off the crumbs). At the end: dock if the dock
+        is there, else home on its beacon (seek_step)."""
         x, y, yaw = self.pose
         now = time.monotonic()
-        if self.heard(within=1.0):
-            return self.seek_home('dock beacon heard - homing on it')
         if self.crumbs:
             if now >= self.kplan_t:  # the way it knows, re-planned every 3 s (pure Python: ~0.1-0.5 s on the Pi)
                 self.kplan_t = now + 3.0
@@ -1107,8 +1106,9 @@ class Bot(Node):
             self.blocked = None
             self.status = f'returning ({n})' if r == 'moving' else f'returning: turning ({n})'
             return
-        if not self.dock_vis:  # where the dock should be, but the Create3 doesn't see it: odometry drifted
-            return self.seek_home('back where the dock should be, but it is not here (odometry drift) - looking for its IR beacon')
+        if not self.dock_vis:  # last crumb, but the Create3 doesn't see the dock: odometry drifted - the beam leads now
+            return self.seek_home('last breadcrumb reached, dock beacon heard - homing on it' if self.heard(within=1.0) else
+                                  'back where the dock should be, but it is not here (odometry drift) - looking for its IR beacon')
         # last crumb reached: turn to the dock (trail start), then the Create3 Dock action takes over
         tx, ty = self.trail.pts[0]
         e = explore.angle_diff(math.atan2(ty - y, tx - x), yaw)

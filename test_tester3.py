@@ -12,7 +12,8 @@ ends = []
 b = types.SimpleNamespace(
     pose=(0.0, 0.0, 0.0), map=explore.Map(), battery=10, seek=False, homing=False, kept=None, nav2_go=lambda *a: None, nav2_goal=None, searching=False, returning=True,
     frame=np.zeros((250, 250, 3), np.uint8), scan=object(), search_t=0.0, seen=1e12, mode='home', status='',
-    trail=explore.Trail((-1.0, 0.0)), crumbs=[(-0.3, 0.0)], spots=[], path=[], goal=None, bans={}, beacon={},
+    trail=explore.Trail((-1.0, 0.0)), crumbs=[],  # last crumb reached: the beam leads
+    spots=[], path=[], goal=None, bans={}, beacon={},
     dock_vis=False, run_kind='battery', end_run=lambda *a, **k: ends.append(a), save_run=lambda *a: None,
     get_logger=log, cmd=(0.0, 0.0))
 b.drive = lambda x, z: setattr(b, 'cmd', (x, z))
@@ -30,6 +31,16 @@ for _ in range(20):
 assert all(s == (False, True) for s in states), states  # stays homing
 assert not ends, 'a battery return must not close the run (it carries on at 80 %)'
 print('battery low + homing: no flip, run kept ok')
+
+# 1b. beacon heard while crumbs are left: ignored, it keeps driving the crumbs
+g = types.SimpleNamespace(**{k: v for k, v in vars(b).items() if k not in ('seek_home', '_search_step', 'link_lost', 'start_return', 'return_step', 'stop_search')})
+g.returning, g.searching, g.seek, g.homing, g.crumbs, g.ck, g.cbans, g.kroute, g.kplan_t, g.pick_t = True, False, False, False, [(2.0, 0.0)], 0, {}, None, 1e9, 1e9
+g.prog, g.blocked, g.route, g.dock_vis = (clock[0], (0.0, 0.0)), None, [], False
+g.go_to = lambda *a: 'moving'
+g.return_step = types.MethodType(server.Bot.return_step, g)
+g.return_step()
+assert g.returning and not g.homing and not g.seek, (g.returning, g.homing, g.status)
+print('beacon before the last crumb: ignored ok')
 
 # 2. breadcrumbs in the SLAM-corrected frame (same as the map and the pose)
 c = types.SimpleNamespace(slam_r=(1.0, 0.5, 0.3), dock_wait=False, docked=False, trail=explore.Trail((0.0, 0.0)),
