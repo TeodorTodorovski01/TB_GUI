@@ -126,6 +126,15 @@ class Bot(Node):
         super().__init__('web_ui')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.audio = self.create_publisher(AudioNoteVector, '/cmd_audio', 10)  # Create 3 buzzer (songs)
+        # the first message on /cmd_audio after a start never reaches the base (seen on the robot, 2026-12-07): two silent
+        # notes at 5 and 10 s, so the first song pressed is not the first message
+        self.audio_warm = 0
+        def warm():
+            self.audio.publish(AudioNoteVector(append=False, notes=[AudioNote(frequency=0, max_runtime=Duration(nanosec=10_000_000))]))
+            self.audio_warm += 1
+            if self.audio_warm >= 2:
+                self.audio_t.cancel()
+        self.audio_t = self.create_timer(5.0, warm)
         self.undock_c = ActionClient(self, Undock, '/undock')
         self.dock_c = ActionClient(self, Dock, '/dock')
         self.nav2 = NavigateToPose and ActionClient(self, NavigateToPose, '/navigate_to_pose')
