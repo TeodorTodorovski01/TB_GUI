@@ -29,7 +29,7 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 | Recording on the PC: a bag per search / return / follow in `~/tb_bags` (`pc/record.py`) | nav-maps (not shipped) | no (simulator) |
 | Bigger YOLO on the PC (`pc/detect.sh`, container tbnn), preferred over the camera chip | nav-maps (not shipped) | no |
 | Web UI in Macedonian (Cyrillic, `lang="mk"`) + flag of North Macedonia in the header (1:2, sun disc 1/7 of the length, #D82126 / #F8E92E). Server messages and the 80 YOLO class names are translated in the page (`tr()`, `CLS` in index.html); server.py stays English, an unknown message shows in English | legal (not shipped) | no (simulator: both pages checked) |
-| Song picker (test): anthem + your own songs in songs.json (copy songs.example.json; [MIDI note, beats], bpm, times) on the Create 3 buzzer (/api/songs, /api/song?name=&play=1|0), same button stops | legal2 | sim: message published; robot: by ear |
+| Song picker (test): anthem, Internationale (fr.wikipedia score, public domain) + your own songs in songs.json (copy songs.example.json; [MIDI note, beats], bpm, times) on the Create 3 buzzer (/api/songs, /api/song?name=&play=1|0), same button stops | legal2 | sim: message published; robot: by ear |
 | Standby badge: coat of arms of North Macedonia (`grb.png`, Wikimedia Commons, public domain) in FEEIT blue instead of the Skunk Works logo | legal2 (not shipped) | no (simulator) |
 | Sharper LiDAR maps: main map drawn at 640 px (was 240, stretched by the browser), drive map at 800 px (was 500). Pi cost ~4x the PC's 5-7 ms per picture, only while a page shows it. Grid stays 10 cm (5 cm = 4x CPU on the Pi, every cell constant, old saved runs unreadable) | legal (not shipped) | no (simulator) |
 

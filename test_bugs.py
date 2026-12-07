@@ -79,8 +79,10 @@ n = server.song_notes()
 assert 110 < sum(d for _, d in n) < 120 and all(f == 0 or 200 < f < 1000 for f, _ in n) and all(d > 0 for _, d in n)
 print(f'anthem: {len(n)} notes, {sum(d for _, d in n):.0f} s ok')
 open(os.path.join(d, 'songs.json'), 'w').write('{"Test": {"bpm": 60, "times": 2, "notes": [[69, 1], [0, 1]]}}')
-assert list(server.songs()) == ['Химна', 'Test'] and server.song_notes('Test') == [(440, 0.9), (0, 0.1), (0, 1.0)] * 2
+assert list(server.songs()) == ['Химна', 'Интернационала', 'Test'] and server.song_notes('Test') == [(440, 0.9), (0, 0.1), (0, 1.0)] * 2
 open(os.path.join(d, 'songs.json'), 'w').write('{broken')
-assert list(server.songs()) == ['Химна']  # a broken file: only the anthem, no crash
-print('songs.json: own songs listed, broken file ignored ok')
+assert list(server.songs()) == ['Химна', 'Интернационала']  # a broken file: only the anthem, no crash
+i = server.song_notes('Интернационала')
+assert 70 < sum(d for _, d in i) < 85 and len(i) < 318, (len(i), sum(d for _, d in i))
+print('songs.json: own songs listed, broken file ignored; Internationale ok')
 rclpy.shutdown()
