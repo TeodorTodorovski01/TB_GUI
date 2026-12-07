@@ -87,3 +87,7 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 - `DMAP_BACK` (server.py) must equal `BACK` (index.html).
 - Follow person: something between the robot and the person (LiDAR reads it) makes it wait, by design; it can't
   tell two people apart beyond "nearest to where it was".
+
+**2026-12-07 robot notes**
+- PC containers (tbslam, tbnn) now discover only the robot's Pi (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_STATIC_PEERS=<robot>`): the Create 3 is on the Wi-Fi too, and with Nav2 on the PC it logged "Packet handler running too long", then restarted its app. Not yet checked on the robot that /tf and /odom reach the PC this way.
+- OAK-D neural net on the chip (setup_oakd_nn.sh) reverted: with `i_nn_type: rgb` the chip sent detections (15/s) but no preview picture. YOLO runs on the PC (tbnn) or the Pi CPU instead.
