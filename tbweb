@@ -1,0 +1,10 @@
+#!/bin/bash
+# The web page on the robot, from an ssh login (deploy.sh links it as ~/bin/tbweb):
+#   tbweb stop | start | restart     (asks for the sudo password; stop holds until start or a reboot)
+#   tbweb status | log
+case "$1" in
+  stop|start|restart) sudo systemctl "$1" tb4web; echo "tb4web: $(systemctl is-active tb4web)" ;;
+  status) systemctl status tb4web --no-pager -n 5 ;;
+  log) exec journalctl -u tb4web -f ;;
+  *) echo "tbweb stop | start | restart | status | log" ;;
+esac
