@@ -9,7 +9,7 @@ from std_msgs.msg import String
 OUT, KEEP, IDLE = '/bags', int(os.environ.get('BAG_KEEP', '30')), 10.0  # s without "active" -> the bag is closed
 TOPICS = ['/scan', '/odom', '/tf', '/tf_static', '/cmd_vel', '/tbgui/state', '/hazard_detection', '/kidnap_status',
           '/ir_intensity', '/ir_opcode', '/dock_status', '/battery_state', '/oakd/nn/detections', '/pc/nn/detections',
-          '/slam/map_odom', '/map', '/tbgui/odom', '/tbgui/ir_intensity']  # /tbgui/*: the Create 3's, via the robot
+          '/slam/map_odom', '/map', '/tbgui/odom', '/tbgui/ir_intensity', '/tbgui/cmd_vel']  # /tbgui/*: the Create 3's, via the robot
 if os.environ.get('BAG_CAMERA') == '1':
     TOPICS.append('/oakd/rgb/preview/image_raw')
 

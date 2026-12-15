@@ -146,6 +146,10 @@ class Bot(Node):
         self.img_t = self.view_seen = 0.0  # last frame used; last time someone fetched the camera view
         self._bl, self._jpg, self._logged = (None, []), {}, ''  # colour blobs of the last frame; rendered pictures
         self.create_timer(0.1, self.watchdog)
+        # Nav2 on the PC can't reach the Create 3 either (USB link only): its commands come as /tbgui/cmd_vel and go
+        # to the base only while a Nav2 goal of ours runs; none for 0.5 s (Wi-Fi gap): one stop
+        self.nav2_cmd_t = 0.0
+        self.create_subscription(TwistStamped, '/tbgui/cmd_vel', self.on_nav2_cmd, 1)
         self.bridge, self.frame, self.scan, self.light = CvBridge(), None, None, vision.Light()
         # one lock for OpenCV/numpy work on shared state (map, camera frame): renders on web threads vs the ROS thread
         # (image, scan, search step). Suspect for heap corruption ('corrupted size vs. prev_size') seen 2026-12-03.
@@ -1631,6 +1635,14 @@ class Bot(Node):
     def watchdog(self):
         if self.moving and time.monotonic() - self.last > 0.4:
             self.drive(0.0, 0.0)
+        if self.nav2_cmd_t and time.monotonic() - self.nav2_cmd_t > 0.5:
+            self.nav2_cmd_t = 0.0
+            self.pub.publish(TwistStamped())
+
+    def on_nav2_cmd(self, m):
+        if self.nav2_goal is not None:
+            self.pub.publish(m)
+            self.nav2_cmd_t = time.monotonic()
 
     def act(self, client, goal):
         if not client.server_is_ready():  # runs on the ROS thread: never block it waiting

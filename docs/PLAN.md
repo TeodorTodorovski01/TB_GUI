@@ -57,7 +57,8 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
   its topics (`/odom`, odom TF, `/ir_intensity`): SLAM / Nav2 waited for `odom` forever. The server passes them on as
   `/tbgui/odom` (20/s, only while awake) and `/tbgui/ir_intensity` (10/s, only while IR is subscribed);
   `pc/slam_relay.py` (ODOM_TF=1, real robot only) makes the odom -> base_link TF from it with the robot's stamps; Nav2
-  uses `/tbgui/odom` and starts only once odometry flows (robot asleep on the dock: it waits). Never republish them as
+  uses `/tbgui/odom` and starts only once odometry flows (robot asleep on the dock: it waits). The way back too: collision_monitor
+  outputs `/tbgui/cmd_vel`, the server passes it to `/cmd_vel` only while its own Nav2 goal runs (0.5 s gap: one stop). Never republish them as
   `/odom` / `/ir_intensity` from the PC: the robot would get them back.
 - **Fast map** button (`/api/search?fast=1`, also switches a running search): each look-around is one turn at
   FAST_TURN 1 rad/s, no holding still, all frames count as checked. Sim: 192 s vs 367 s, 94 % floor checked; blurred

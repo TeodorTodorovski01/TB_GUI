@@ -62,6 +62,8 @@ put(False, 'base_shift_correction', 'collision_monitor')
 put('/tbgui/odom', 'odom_topic', 'bt_navigator', 'ros__parameters')
 put('/tbgui/odom', 'odom_topic', 'velocity_smoother', 'ros__parameters')
 p['controller_server']['ros__parameters']['odom_topic'] = '/tbgui/odom'  # not in the default file (default: odom)
+# ...and its commands can't reach the base: the robot's server passes /tbgui/cmd_vel on while its Nav2 goal runs
+put('/tbgui/cmd_vel', 'cmd_vel_out_topic', 'collision_monitor', 'ros__parameters')
 put(0.5, 'transform_tolerance', 'collision_monitor')
 put(2.0, 'source_timeout', 'collision_monitor')  # a Wi-Fi hiccup must not stop it (7 Hz LiDAR)
 yaml.safe_dump(p, open(sys.argv[1], 'w'))
