@@ -9,6 +9,7 @@ import runs, explore, server
 runs.USB, runs.RAM = '/nonexistent', tempfile.mkdtemp()
 rclpy.init()
 bot = server.bot = server.Bot()
+bot.odom_pub = types.SimpleNamespace(publish=lambda m: None)  # fake odometry below is not an Odometry message
 settle = lambda: [t.join() for t in threading.enumerate() if t.name == 'run-save']
 dock = lambda d: bot.on_dock(types.SimpleNamespace(is_docked=d, dock_visible=False))
 calls = []

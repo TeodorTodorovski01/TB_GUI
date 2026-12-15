@@ -105,6 +105,7 @@ HALF_W = 0.171 + 0.01    # m, half the corridor the robot needs: Create3 radius 
 NEED = 0.35              # m free (from the bumper) for the local steering to call a direction open
 SEARCH_V, RETURN_V = 0.18, 0.2  # m/s top driving speed
 LOOK_STEP, LOOK_HOLD = HFOV / 2, 1.0  # look-around: turn half a camera frame, then hold still this long (s)
+FAST_TURN = 1.0  # rad/s, Fast map's look-around: one turn in ~6 s instead of ~25 s (blurred frames: may miss small targets)
 # shortcut: the hold lets the OAK-D autofocus settle on near and far things and the detector get sharp frames;
 # a real focus sweep (depthai manual focus near -> far) only if far targets still come out blurred
 # Create3 IR proximity sensors: bearing (rad, + = left) of each. They see low things the LiDAR (19 cm up) misses
@@ -175,6 +176,7 @@ class Bot(Node):
         self.ir, self.ir_sub, self.hz, self._gaps = {}, None, (0.0, []), (None, [])
         self.create_timer(1.0, self.sub_ir)
         self.samples, self.sdets, self.searching, self.turn = [], [], False, 1.0
+        self.fast = False  # Fast map: look-arounds in one quick turn, no holding still
         self.stop_k, self.hold_until = -1, 0.0  # look-around: half-frame step it is at, holding still until
         self.asleep = False  # Sleep button: standby off the dock until the next page action
         self.homing, self.kroute, self.kplan_t = False, None, 0.0  # return: homing on the beacon; route_known
@@ -215,6 +217,10 @@ class Bot(Node):
         self.lidar_c = {False: self.create_client(Empty, '/stop_motor'), True: self.create_client(Empty, '/start_motor')}
         self.create_timer(2.0, self.power_step)
         self.state_pub = self.create_publisher(String, '/tbgui/state', 1)  # the PC records while active (pc/record.py)
+        # the Create 3 is only on the robot's USB link, so the PC can't see its topics: odometry + IR passed on for
+        # pc/slam_relay.py (odom TF for SLAM / Nav2) and the bags. Own names: the PC's copies must never come back here
+        self.odom_pub = self.create_publisher(Odometry, '/tbgui/odom', qos_profile_sensor_data)
+        self.ir_pub, self.ir_pub_t = self.create_publisher(IrIntensityVector, '/tbgui/ir_intensity', qos_profile_sensor_data), 0.0
         self.create_timer(1.0, self.pub_state)
         # runs (runs.py): the current run's folder, its state for the next save ('searching', 'battery' = went home to
         # charge, 'stopped'), last save; dock pose at the last undock (re-lines the map up when a run carries on)
@@ -260,11 +266,28 @@ class Bot(Node):
         want = self.searching or self.returning or self.following or time.monotonic() - self.drive_seen < 3
         if want and self.ir_sub is None:
             self.ir_sub = self.create_subscription(
-                IrIntensityVector, '/ir_intensity',
-                lambda m: setattr(self, 'ir', {r.header.frame_id[13:]: r.value for r in m.readings}), qos_profile_sensor_data)
+                IrIntensityVector, '/ir_intensity', self.on_ir, qos_profile_sensor_data)
         elif not want and self.ir_sub is not None:
             self.destroy_subscription(self.ir_sub)
             self.ir_sub, self.ir = None, {}
+
+    def on_ir(self, m):
+        self.ir = {r.header.frame_id[13:]: r.value for r in m.readings}
+        now = time.monotonic()
+        if now - self.ir_pub_t > 0.1:  # to the PC at 10/s, not 59
+            self.ir_pub_t = now
+            self.ir_pub.publish(m)
+
+    def reset_sensors(self):
+        """Drive page Reset: subscribe IR and odometry again and drop the old readings."""
+        if self.ir_sub is not None:
+            self.destroy_subscription(self.ir_sub)
+        self.ir_sub, self.ir = None, {}
+        if self.odom_sub is not None:
+            self.destroy_subscription(self.odom_sub)
+            self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
+        self.sub_ir()
+        self.status = 'sensors reset (IR, odometry)'
 
     def on_image(self, m):
         now = time.monotonic()
@@ -320,9 +343,10 @@ class Bot(Node):
             return f'{m}:{n}'
         return f'{m}:' + (json.dumps((self.nnt or {}).get('cls')) if m == 'nn' else f"{(self.cfg or {}).get('h_from')}-{(self.cfg or {}).get('h_to')}")
 
-    def start_search(self, new=False, seek=False):
+    def start_search(self, new=False, seek=False, fast=False):
         """Search button: carry on with the newest run if it isn't over and looks for the same target, else run N+1.
         seek: Find dock - the same coverage search, the dock's IR beacon is the target (no camera, no calibration)."""
+        self.fast = fast and not seek  # also switches a running search
         if self.searching and self.run and self.seek == seek:
             return  # pressed again (double click, 2nd tab): keep going
         self.seek, self.homing = seek, False
@@ -581,6 +605,7 @@ class Bot(Node):
         return time.monotonic() - self.slam_t < SLAM_GAP
 
     def on_odom(self, m):
+        self.odom_pub.publish(m)
         p, q = m.pose.pose.position, m.pose.pose.orientation
         self.pose = compose(self.slam_r, (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))))
         self.pose_t = time.monotonic()
@@ -1224,7 +1249,7 @@ class Bot(Node):
                 self.mode, self.prog = 'go', (now, self.pose[:2])
                 if not self.reroute(now, 'bumped'):
                     return  # unreachable now: banned, plans another
-        if self.mode != 'spin' or now < self.hold_until:  # turning frames are blurred: only still ones count
+        if self.mode != 'spin' or now < self.hold_until or self.fast:  # turning frames are blurred: only still ones count (fast map: all)
             self.map.see(self.pose, HFOV)  # this frame's view counts as checked, 1 m (seek: shortcut, beam ~ camera reach)
         if self.seek:
             return self.seek_step(now)
@@ -1448,6 +1473,9 @@ class Bot(Node):
                 if k != self.stop_k:  # new step (or a new look-around: spun back to 0)
                     self.stop_k, self.hold_until = k, now + LOOK_HOLD
                 n = math.ceil(2 * math.pi / LOOK_STEP)
+                if self.fast:
+                    self.status = 'searching (fast map): one quick turn'
+                    return self.drive(0.0, FAST_TURN * self.turn)
                 if now < self.hold_until:
                     self.status = f'searching: looking around ({k + 1}/{n}, holding still)'
                     return self.drive(0.0, 0.0)
@@ -1923,6 +1951,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, 'do = save, load or delete')
         if u.path == '/api/capture':
             bot.status = bot.capture(box_q(q)); return self.reply(200, bot.status)
+        if u.path == '/api/sensreset':
+            bot.reset_sensors(); return self.reply(200, bot.status)
         if u.path == '/api/reset':
             bot.samples, bot.sdets, bot.status = [], [], 'shots cleared'; return self.reply(200, bot.status)
         if u.path == '/api/search':
@@ -1932,7 +1962,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(409, 'undock first')
             if bot.pose is None:
                 return self.reply(409, 'no odometry yet')
-            bot.start_search(new=q.get('new') == ['1'])  # ?new=1: don't carry on with the open run
+            bot.start_search(new=q.get('new') == ['1'], fast=q.get('fast') == ['1'])  # ?new=1: new run; ?fast=1: Fast map
             return self.reply(200, bot.status)
         if u.path == '/api/pcstart':  # Start on PC: pc/helper.py on the PC sees pc_req in /api/info and asks its user
             bot.pc_req = time.time()

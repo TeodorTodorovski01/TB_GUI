@@ -11,7 +11,7 @@ Robot-like container (ROS Jazzy, OpenCV 4.6): `podman build -t tbgui-test .ci` o
 | test_explore.py | map, coverage planner, steering, breadcrumbs, drive-map image |
 | test_vision.py | colour detector, light adaptation |
 | test_nn.py / test_nn_camera.py | CPU neural net; OAK-D detection messages |
-| test_search_sim.py | search, return home, Find dock, reverse limit, link loss (pause, then home; follow carries on), IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room) |
+| test_search_sim.py | search, return home, Find dock, reverse limit, link loss (pause, then home; follow carries on), IR slowing, battery ETA/health, standby, SLAM correction, follow person (simulated room); `FAST=1 .ci/test.sh test_search_sim.py`: Fast map |
 | test_ros_thread.py | one ROS thread: jobs, timeouts, STOP always gets through |
 | test_runs.py / test_runs_more.py | runs on USB/RAM: atomic saves, order, carry-on, read-only/full stick |
 | test_known_bugs.py / test_tester2.py / test_known_bugs2.py / test_tester3.py | regressions found by tester passes |
@@ -58,3 +58,6 @@ Watch: `journalctl -u tb4web -f` and the run's `log.txt` (health lines: load, me
 - [ ] `pc/slam.sh` running: drive a loop, badge SLAM: PC; stop it mid-drive → badge off, robot carries on
 - [ ] chairs + table in the room: search doesn't drive between chair legs; return goes the way it came and docks
 - [ ] Return from far without SLAM: when the beacon is heard it homes on it (status "dock beacon heard")
+- [ ] Create 3 off Wi-Fi: `pc/slam.sh` → `pc/slam.sh log` shows "Managed nodes are active" after undock; on the PC
+      `ros2 run tf2_ros tf2_echo odom base_link` gives values (FASTDDS_BUILTIN_TRANSPORTS=UDPv4, domain 0)
+- [ ] Fast map: one quick turn per spot, map grows, search ends; drive page Reset sensors: IR comes back

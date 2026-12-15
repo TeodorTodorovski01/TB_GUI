@@ -44,7 +44,8 @@ print('beacon before the last crumb: ignored ok')
 
 # 2. breadcrumbs in the SLAM-corrected frame (same as the map and the pose)
 c = types.SimpleNamespace(slam_r=(1.0, 0.5, 0.3), dock_wait=False, docked=False, trail=explore.Trail((0.0, 0.0)),
-                          map=explore.Map(), pose=None, pose_t=0.0)
+                          map=explore.Map(), pose=None, pose_t=0.0,
+                          odom_pub=types.SimpleNamespace(publish=lambda m: None))
 c.on_odom = types.MethodType(server.Bot.on_odom, c)
 msg = lambda x, y: types.SimpleNamespace(pose=types.SimpleNamespace(pose=types.SimpleNamespace(
     position=types.SimpleNamespace(x=x, y=y), orientation=types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0))))

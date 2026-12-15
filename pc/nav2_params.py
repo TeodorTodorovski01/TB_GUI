@@ -58,6 +58,10 @@ put([0.0, 0.0, -1.0], 'min_velocity', 'velocity_smoother')
 # over Wi-Fi the Create 3's odom TF lands ~30 ms after the scan: the shift correction (scan -> now via odom) then fails
 # ("extrapolation into the future") and the monitor stops the robot for good. At 0.2 m/s the shift is < 1 cm: skip it
 put(False, 'base_shift_correction', 'collision_monitor')
+# the Create 3's /odom doesn't reach the PC (robot USB link only): the robot's server passes it on as /tbgui/odom
+put('/tbgui/odom', 'odom_topic', 'bt_navigator', 'ros__parameters')
+put('/tbgui/odom', 'odom_topic', 'velocity_smoother', 'ros__parameters')
+p['controller_server']['ros__parameters']['odom_topic'] = '/tbgui/odom'  # not in the default file (default: odom)
 put(0.5, 'transform_tolerance', 'collision_monitor')
 put(2.0, 'source_timeout', 'collision_monitor')  # a Wi-Fi hiccup must not stop it (7 Hz LiDAR)
 yaml.safe_dump(p, open(sys.argv[1], 'w'))

@@ -157,7 +157,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
     <div id="dmapbox"><img id="dmap" alt="лидар мапа, роботот долу, свртен нагоре"><svg id="hud" aria-hidden="true"></svg>
       <div id="zoom"></div></div>
     <div class="row drow"><button data-for="dockbtn">Тргни од полнач</button><button data-for="sleep">&#9790; Заспи</button>
-      <button data-for="home">&#8962; Назад до полначот</button><button data-for="seek">Најди полнач (ИЦ)</button><button data-for="follow">Следи личност</button>
+      <button data-for="home">&#8962; Назад до полначот</button><button data-for="seek">Најди полнач (ИЦ)</button><button data-for="follow">Следи личност</button><button id="sensreset" title="ИЦ сензорите или одометријата заглавија: претплати се повторно и исчисти ги старите вредности">&#8635; Ресет сензори</button>
       <button data-for="clearmap">Избриши мапа</button></div>
     <p class="dnote">Возење со тастатура: држете <b>&#8592; &#8593; &#8594; &#8595;</b>, <b>Space</b> / <b>Esc</b> = СТОП,
       <b>W</b>/<b>S</b> брзина на возење, <b>E</b>/<b>Q</b> брзина на вртење (<span id="dspd"></span>).</p>
@@ -223,7 +223,7 @@ h1 small{font-size:12px;font-weight:400;color:#9aa;margin-left:6px}
       <div class="row"><button id="cap">Сними</button><button id="rst">Почни одново</button></div>
       <div id="tune" hidden></div>
     </div>
-    <div class="row"><button id="find" disabled>2. Барај</button><button id="newrun" hidden title="Заборави ја недовршената тура и почни ново барање">Нова тура</button></div>
+    <div class="row"><button id="find" disabled>2. Барај</button><button id="newrun" hidden title="Заборави ја недовршената тура и почни ново барање">Нова тура</button><button id="fastmap" disabled title="Брзо мапирање: секое разгледување е едно брзо вртење без застанување (~6 с наместо ~25 с); може да промаши мали цели. Работи и додека бара.">Брзо мапирање</button></div>
     <p class="hint" id="findhint">Прво калибрирај.</p>
     <p class="hint" id="light" title="Камерата работи со автоматска експозиција + автоматско бело; роботот го мери резултатот и се прилагодува"></p>
     <div id="saved">
@@ -329,6 +329,8 @@ const RE = [  // [pattern, Macedonian]: $1.. = the numbers / names in the messag
   [/^follow: looking for the person(?: \((\d+) s\))?$/, (m, t) => 'следење: ја бара личноста' + (t ? ` (${t} с)` : '')],
   [/^following the person(?: \(([\d.]+) m\))?$/, (m, d) => 'ја следи личноста' + (d ? ` (${d} м)` : '')],
   [/^going around \(([\d.]+) m\)$/, 'заобиколува ($1 м)'],
+  [/^searching \(fast map\): one quick turn$/, () => 'барање (брзо мапирање): едно брзо вртење'],
+  [/^sensors reset \(IR, odometry\)$/, () => 'сензорите се ресетирани (ИЦ, одометрија)'],
   [/^searching: looking around \((\d+)\/(\d+)(, holding still)?\)$/, (m, k, n, h) => `барање: разгледува (${k}/${n}${h ? ', стои мирно' : ''})`],
   [/^searching: going to look at ([\d.]+) m² not checked yet$/, 'барање: оди да погледне $1 м² што не се проверени'],
   [/^searching: driving \((\d+) waypoints left\)$/, 'барање: вози (уште $1 точки)'],
@@ -646,6 +648,8 @@ const loadCfg = () => get('/api/settings').then(r => r.ok ? r.json() : null)
 $('rst').onclick = () => api('reset');
 $('find').onclick = () => { document.body.classList.remove('calib'); api('search'); };
 $('newrun').onclick = () => { document.body.classList.remove('calib'); api('search?new=1'); };
+$('fastmap').onclick = () => { document.body.classList.remove('calib'); api('search?fast=1'); };
+$('sensreset').onclick = () => api('sensreset');
 
 // saved targets: two tables (colour / neural net), Load makes one active, Save stores the active one under a name
 let saved = {color: [], nn: []}, active = '';
@@ -743,6 +747,7 @@ const poll = () => get('/api/info').then(r => r.json()).then(i => {
   $('find').textContent = i.seek ? '2. Барај' : i.searching ? 'Бара... (СТОП ја завршува турата)' : cont ? `2. Продолжи ${run(R.name)}` : '2. Барај';
   $('newrun').hidden = !cont;
   $('newrun').disabled = $('find').disabled;
+  $('fastmap').disabled = !i.calibrated || i.docked === true;
   $('findhint').textContent = !i.calibrated ? 'Прво калибрирај или вчитај зачувана цел.' :
     (mode === 'nn' && i.learned ? `Бара: ${cls(i.learned)}. ` : '') +
     (R.where === 'RAM' ? 'Нема USB стик: турите се чуваат само во RAM (се губат при рестарт). ' : '') +

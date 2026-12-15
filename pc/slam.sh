@@ -19,10 +19,11 @@ close
 mkdir -p $BAGS
 # Fast DDS, plain discovery; UDPv4 as on the robot
 podman run -d --name $NAME --network host --ipc host -e ROS_DOMAIN_ID=$DOMAIN -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
-  -e BAG_KEEP -e BAG_CAMERA -v "$PWD":/pc:ro,z -v $BAGS:/bags:z $IMG bash -c "source /opt/ros/jazzy/setup.bash &&
+  -e ODOM_TF=$([ -z "$SIM" ] && echo 1) -e BAG_KEEP -e BAG_CAMERA -v "$PWD":/pc:ro,z -v $BAGS:/bags:z $IMG bash -c "source /opt/ros/jazzy/setup.bash &&
     (python3 /pc/slam_relay.py &) && (python3 /pc/record.py &) &&
     python3 /pc/nav2_params.py /tmp/nav2.yaml &&
-    (ros2 launch nav2_bringup navigation_launch.py params_file:=/tmp/nav2.yaml use_sim_time:=false autostart:=true &) &&
+    (until timeout 5 ros2 topic echo --once /tbgui/odom >/dev/null 2>&1; do sleep 2; done  # asleep on the dock: no odom yet, Nav2 would give up
+     ros2 launch nav2_bringup navigation_launch.py params_file:=/tmp/nav2.yaml use_sim_time:=false autostart:=true &) &&
     exec ros2 launch slam_toolbox online_async_launch.py slam_params_file:=/pc/slam_params.yaml autostart:=true" >/dev/null &&
   echo "SLAM + Nav2 + recorder ($BAGS) running as $NAME on ROS domain $DOMAIN (log: pc/slam.sh $([ $DOMAIN = 42 ] && echo "sim ")log)"
 [ -n "$NO_DETECT" ] || ./detect.sh $SIM  # NO_DETECT=1: without it. The PC's bigger YOLO, its own container (first start builds it: ~10 min)
