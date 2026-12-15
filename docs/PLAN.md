@@ -63,6 +63,10 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 - **Fast map** button (`/api/search?fast=1`, also switches a running search): each look-around is one turn at
   FAST_TURN 1 rad/s, no holding still, all frames count as checked. Sim: 192 s vs 367 s, 94 % floor checked; blurred
   frames may miss small targets. **Reset sensors** on the drive page (`/api/sensreset`): IR + odom re-subscribed.
+- **tbweb** (robot, `~/bin/tbweb`, linked by deploy.sh): `tbweb stop | start | restart | status | log` over ssh (sudo
+  password). deploy.sh restarts without sudo: it kills server.py and start.sh's loop starts the new one.
+- Robot check 2026-12-15 (d6e990a): PC gets /tbgui/odom ~7-20/s, ~80 ms late; Nav2 "Managed nodes are active";
+  costmaps still drop ~6 % of scans ("earlier than all the data in the transform cache"). No Nav2 drive test yet.
 
 ## Next steps
 
