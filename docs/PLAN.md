@@ -4,6 +4,11 @@
 drives up to it, finds its way home (breadcrumbs or the dock's IR beacon), and survives crashes, bad Wi-Fi and
 charging breaks. Runs on the robot (`tb4web.service`, port 8000).
 
+## 2026-12-19: legal2 merged into main
+All work from `nav-maps` and `legal2` (Macedonian UI, buzzer songs, Nav2 on PC with the odom / IR / cmd_vel relay,
+Fast map, Reset sensors, `tbweb`) is now on `main`. Suite green. The robot runs this code (legal2 @ d6e990a + docs).
+Still not done on the robot: a Nav2 drive test.
+
 ## State (2026-12-03)
 
 Built and green in the PC container (`.ci/test.sh`), **none of it run on the real robot yet**:
