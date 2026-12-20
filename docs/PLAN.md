@@ -73,6 +73,8 @@ Built and green in the PC container (`.ci/test.sh`), **none of it run on the rea
 - Robot check 2026-12-15 (d6e990a): PC gets /tbgui/odom ~7-20/s, ~80 ms late; Nav2 "Managed nodes are active";
   costmaps still drop ~6 % of scans ("earlier than all the data in the transform cache"). No Nav2 drive test yet.
 
+- 2026-12-20: README screenshots from the PC simulator (`docs/img/`).
+
 ## Next steps
 
 1. SSH key on the robot (`ssh-copy-id ubuntu@<ip>`).

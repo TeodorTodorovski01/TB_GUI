@@ -5,6 +5,36 @@ Web UI for a TurtleBot 4 (ROS 2 Jazzy): drive, colour + shape calibration, objec
 Runs on the robot from `/home/ubuntu/webui` via `tb4web.service` (`start.sh`). Page on port 8000, pictures (camera, mask,
 maps) on 8002 so they never use up the browser's connections that STOP needs.
 
+## Screenshots (PC simulator)
+
+Taken from the built-in simulator (`.ci/demo.sh`: simulated base, LiDAR room, IR, ray-cast camera with an orange ball,
+dock), not from the real robot. The UI is in Macedonian.
+
+**Search: the colour search found the orange ball.** Red box on the camera; map: white = walls, green = checked by the
+camera, yellow dots = breadcrumbs, red dot = robot.
+
+![Search found the ball](docs/img/search_found.jpg)
+
+**Return to dock: the robot hears the dock's IR beam and turns to find it.**
+
+![Return to dock](docs/img/return_home.jpg)
+
+**Drive page (`/drive`):** camera, IR and bump readings on both sides, local map (2-6 m zoom), buttons for dock, sleep,
+return, find dock, follow person and reset sensors.
+
+![Drive page](docs/img/drive_page.jpg)
+
+**Standby on the dock:** LiDAR off, camera not used, so it charges faster.
+
+![Standby](docs/img/standby.jpg)
+
+Run it yourself (needs podman and the test image: `podman build -t tbgui-test .ci` once; ports 8000 and 8002 must be free):
+
+```bash
+.ci/demo.sh          # then open http://localhost:8000 and http://localhost:8000/drive
+.ci/demo.sh stop
+```
+
 ## Robot-side setup this needs
 
 - **Fast DDS over UDP**: `start.sh` sets `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (shared memory delivered no data on this Pi).
